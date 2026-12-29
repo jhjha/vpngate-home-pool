@@ -1,10 +1,10 @@
 # VPN Gate KR OpenVPN Pool (Top 4 Clean & Verified)
-# Updated: 2026-12-29 12:14 UTC | Verified Clean & Working Nodes: 4
+# Updated: 2026-12-29 12:15 UTC | Verified Clean & Working Nodes: 4
 proxies:
-  - name: "KR-01-Unk-vpn145338946-dce3"
+  - name: "KR-01-Clean-vpn989831977-9fe0"
     dialer-proxy: 前置
     type: openvpn
-    server: 169.214.153.52
+    server: 119.194.239.138
     port: 995
     proto: tcp
     udp: false
@@ -93,10 +93,10 @@ proxies:
       wmE9Mmlbq1emDeROivjCfoGhR3kZXW1pTKlLh6ZMUQUOpptdXva8XxfoqQwa3enA
       M7muBbF0XN7VO80iJPv+PmIZdEIAkpwKfi201YB+BafCIuGxIF50Vg==
       -----END RSA PRIVATE KEY-----
-  - name: "KR-02-Unk-vpn316613129-2520"
+  - name: "KR-02-Clean-vpn627806105-9643"
     dialer-proxy: 前置
     type: openvpn
-    server: 221.164.132.179
+    server: 222.109.32.160
     port: 995
     proto: tcp
     udp: false
@@ -185,11 +185,11 @@ proxies:
       wmE9Mmlbq1emDeROivjCfoGhR3kZXW1pTKlLh6ZMUQUOpptdXva8XxfoqQwa3enA
       M7muBbF0XN7VO80iJPv+PmIZdEIAkpwKfi201YB+BafCIuGxIF50Vg==
       -----END RSA PRIVATE KEY-----
-  - name: "KR-03-Unk-vpn739881260-afe7"
+  - name: "KR-03-Clean-vpn983328577-ee2e"
     dialer-proxy: 前置
     type: openvpn
-    server: 211.251.209.152
-    port: 995
+    server: 211.230.60.16
+    port: 1499
     proto: tcp
     udp: false
     username: "vpn"
@@ -277,11 +277,11 @@ proxies:
       wmE9Mmlbq1emDeROivjCfoGhR3kZXW1pTKlLh6ZMUQUOpptdXva8XxfoqQwa3enA
       M7muBbF0XN7VO80iJPv+PmIZdEIAkpwKfi201YB+BafCIuGxIF50Vg==
       -----END RSA PRIVATE KEY-----
-  - name: "KR-04-Unk-vpn537213471-53a0"
+  - name: "KR-04-Clean-vpn806960008-9bea"
     dialer-proxy: 前置
     type: openvpn
-    server: 203.228.110.251
-    port: 1346
+    server: 222.120.111.171
+    port: 995
     proto: tcp
     udp: false
     username: "vpn"
