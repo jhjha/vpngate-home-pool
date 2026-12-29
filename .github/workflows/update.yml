@@ -2,7 +2,7 @@ name: Update VPN Gate JP/KR Pool
 
 on:
   schedule:
-    # 每天 UTC 22:00（北京时间次日 06:00）自动更新一次
+    # 每天 UTC 22:00（北京时间次日 06:00）自动巡检保活与补位
     - cron: '0 22 * * *'
   workflow_dispatch:
 
@@ -31,7 +31,7 @@ jobs:
           chmod +x /tmp/mihomo
           /tmp/mihomo -v
 
-      - name: Fetch, E2E test, and build top-4 JP/KR YAML pools
+      - name: Sticky check, E2E test, purity rank, and update dashboard
         env:
           MIHOMO_BIN: /tmp/mihomo
         run: python3 fetch_vpngate.py
@@ -40,10 +40,10 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add vpngate-jp.yaml vpngate-kr.yaml vpngate-jp-lite.yaml vpngate-kr-lite.yaml
+          git add vpngate-jp.yaml vpngate-kr.yaml vpngate-jp-lite.yaml vpngate-kr-lite.yaml state.json README.md
           if git diff --cached --quiet; then
             echo "No changes to commit."
           else
-            git commit -m "chore: update verified top-4 JP/KR pools ($(date -u +'%Y-%m-%d %H:%M UTC'))"
+            git commit -m "chore: sticky update JP/KR pools ($(date -u +'%Y-%m-%d %H:%M UTC'))"
             git push
           fi
