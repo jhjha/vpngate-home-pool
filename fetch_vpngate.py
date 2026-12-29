@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""Fetch active JP/KR OpenVPN TCP nodes from VPN Gate and export Mihomo proxy-provider YAML files.
-
-Only public VPN Gate volunteer nodes are fetched; no private credentials are stored here.
+"""Fetch JP/KR OpenVPN TCP nodes from VPN Gate, test REAL end-to-end OpenVPN connectivity
+via Mihomo (Clash Meta) core, and export top 4 working lowest-latency nodes per country.
 """
 
 import base64
@@ -9,9 +8,16 @@ import csv
 import datetime
 import hashlib
 import io
+import json
+import os
 import re
+import shutil
 import socket
+import subprocess
 import sys
+import tempfile
+import time
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -19,6 +25,11 @@ API_URLS = [
     "https://www.vpngate.net/api/iphone/",
     "http://www.vpngate.net/api/iphone/",
 ]
+
+TEST_URL = "https://www.gstatic.com/generate_204"
+TEST_TIMEOUT_MS = 5000
+TARGET_PER_COUNTRY = 4
+CANDIDATE_LIMIT_PER_COUNTRY = 35
 
 DATACENTER_KEYWORDS = (
     "amazon", "aws", "google", "gcp", "digitalocean", "vultr", "linode",
@@ -29,7 +40,7 @@ DATACENTER_KEYWORDS = (
 
 
 def fetch_csv_text() -> str:
-    headers = {"User-Agent": "Mozilla/5.0 (compatible; VPNGateFetcher/1.0)"}
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; VPNGateFetcher/2.0)"}
     last_err = None
     for url in API_URLS:
         try:
@@ -85,7 +96,7 @@ def parse_ovpn(b64_data: str):
     }
 
 
-def tcp_check(server: str, port: int, timeout: float = 3.0) -> bool:
+def tcp_check(server: str, port: int, timeout: float = 2.5) -> bool:
     try:
         with socket.create_connection((server, port), timeout=timeout):
             return True
@@ -98,7 +109,7 @@ def is_datacenter(operator: str, hostname: str) -> bool:
     return any(k in s for k in DATACENTER_KEYWORDS)
 
 
-def collect_country_nodes(rows: list, country: str, limit: int = 8) -> list:
+def gather_candidates(rows: list, country: str, max_candidates: int) -> list:
     candidates = []
     seen_ips = set()
 
@@ -123,44 +134,33 @@ def collect_country_nodes(rows: list, country: str, limit: int = 8) -> list:
         hostname = re.sub(r"[^a-zA-Z0-9_-]", "", row[0].strip())[:24] or "node"
         operator = row[12].strip()
         dc = is_datacenter(operator, hostname)
+        short_hash = hashlib.md5(f"{ovpn['server']}:{ovpn['port']}".encode()).hexdigest()[:4]
         candidates.append({
+            "country": country,
             "hostname": hostname,
+            "short_hash": short_hash,
+            "temp_name": f"{country}-{hostname}-{short_hash}",
             "score": score,
             "dc": dc,
             **ovpn,
         })
 
-    # Prefer residential (non-datacenter) first, then highest score
+    # Prefer residential first, then highest score
     candidates.sort(key=lambda x: (x["dc"], -x["score"]))
 
-    # Probe TCP reachability concurrently (test top 40 candidates)
-    pool = candidates[:40]
-    alive = []
-    with ThreadPoolExecutor(max_workers=16) as ex:
+    # Fast TCP pre-filter so Mihomo only tests reachable ports
+    pool = candidates[: max_candidates * 2]
+    tcp_alive = []
+    with ThreadPoolExecutor(max_workers=20) as ex:
         fut_map = {ex.submit(tcp_check, c["server"], c["port"]): c for c in pool}
         for fut in as_completed(fut_map):
             c = fut_map[fut]
             if fut.result():
-                alive.append(c)
+                tcp_alive.append(c)
 
-    alive.sort(key=lambda x: (x["dc"], -x["score"]))
-    selected = alive[:limit]
-
-    # Fallback if TCP probe from GitHub runner filtered too aggressively
-    if len(selected) < min(4, len(candidates)):
-        existing = {(n["server"], n["port"]) for n in selected}
-        for c in candidates:
-            if (c["server"], c["port"]) not in existing:
-                selected.append(c)
-                if len(selected) >= limit:
-                    break
-
-    result = []
-    for idx, n in enumerate(selected, 1):
-        short_hash = hashlib.md5(f"{n['server']}:{n['port']}".encode()).hexdigest()[:4]
-        name = f"{country}-{idx:02d}-{n['hostname']}-{short_hash}"
-        result.append({"name": name, **n})
-    return result
+    tcp_alive.sort(key=lambda x: (x["dc"], -x["score"]))
+    print(f"[{country}] Parsed={len(candidates)}, TCP-open={len(tcp_alive)}")
+    return tcp_alive[:max_candidates]
 
 
 def indent_block(text: str, spaces: int = 6) -> str:
@@ -168,38 +168,155 @@ def indent_block(text: str, spaces: int = 6) -> str:
     return "\n".join(prefix + line for line in text.splitlines())
 
 
+def format_proxy_yaml(n: dict, name: str, include_dialer: bool) -> list:
+    lines = [f'  - name: "{name}"']
+    if include_dialer:
+        lines.append("    dialer-proxy: 前置")
+    lines.extend([
+        "    type: openvpn",
+        f'    server: {n["server"]}',
+        f'    port: {n["port"]}',
+        "    proto: tcp",
+        "    udp: false",
+        '    username: "vpn"',
+        '    password: "vpn"',
+        f'    cipher: {n["cipher"]}',
+        f'    data-ciphers: [{n["cipher"]}]',
+        f'    data-ciphers-fallback: {n["cipher"]}',
+        f'    auth: {n["auth"]}',
+        '    comp-lzo: "no"',
+        "    ca: |",
+        indent_block(n["ca"], 6),
+        "    cert: |",
+        indent_block(n["cert"], 6),
+        "    key: |",
+        indent_block(n["key"], 6),
+    ])
+    return lines
+
+
+def test_delay_via_mihomo(api_base: str, proxy_name: str, timeout_ms: int) -> int | None:
+    encoded = urllib.parse.quote(proxy_name, safe="")
+    qs = urllib.parse.urlencode({"timeout": timeout_ms, "url": TEST_URL})
+    url = f"{api_base}/proxies/{encoded}/delay?{qs}"
+    try:
+        with urllib.request.urlopen(url, timeout=(timeout_ms / 1000.0) + 3.0) as resp:
+            if resp.status != 200:
+                return None
+            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            delay = data.get("delay")
+            if isinstance(delay, int) and delay > 0:
+                return delay
+    except Exception:
+        return None
+    return None
+
+
+def real_mihomo_test(mihomo_bin: str, all_candidates: list) -> dict:
+    """Start a temporary headless Mihomo core and run real OpenVPN E2E delay tests."""
+    tmpdir = tempfile.mkdtemp(prefix="mihomo_test_")
+    cfg_path = os.path.join(tmpdir, "config.yaml")
+    ctrl_port = 19090
+    api_base = f"http://127.0.0.1:{ctrl_port}"
+
+    cfg_lines = [
+        "mixed-port: 17890",
+        "allow-lan: false",
+        "mode: rule",
+        "log-level: error",
+        f"external-controller: 127.0.0.1:{ctrl_port}",
+        "proxies:",
+    ]
+    for c in all_candidates:
+        cfg_lines.extend(format_proxy_yaml(c, c["temp_name"], include_dialer=False))
+    cfg_lines.append("rules:")
+    cfg_lines.append("  - MATCH,DIRECT")
+
+    with open(cfg_path, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(cfg_lines) + "\n")
+
+    proc = subprocess.Popen(
+        [mihomo_bin, "-d", tmpdir, "-f", cfg_path],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+
+    delays = {}
+    try:
+        # Wait for controller API to become ready
+        ready = False
+        for _ in range(30):
+            try:
+                with urllib.request.urlopen(f"{api_base}/version", timeout=1.0) as r:
+                    if r.status == 200:
+                        ready = True
+                        break
+            except Exception:
+                time.sleep(0.3)
+
+        if not ready:
+            stderr_out = proc.stderr.read().decode("utf-8", errors="ignore") if proc.stderr else ""
+            raise RuntimeError(f"Mihomo controller failed to start: {stderr_out[:500]}")
+
+        # Test all candidates with moderate concurrency so OpenVPN handshakes don't starve
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            fut_map = {
+                ex.submit(test_delay_via_mihomo, api_base, c["temp_name"], TEST_TIMEOUT_MS): c
+                for c in all_candidates
+            }
+            for fut in as_completed(fut_map):
+                c = fut_map[fut]
+                d = fut.result()
+                if d is not None:
+                    delays[c["temp_name"]] = d
+                    print(f"  [PASS] {c['temp_name']} ({c['server']}:{c['port']}) -> {d} ms")
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            proc.kill()
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+    return delays
+
+
+def select_verified(candidates: list, delays: dict, country: str, limit: int) -> list:
+    passed = []
+    for c in candidates:
+        d = delays.get(c["temp_name"])
+        if d is not None:
+            passed.append({**c, "delay": d})
+
+    # Prefer residential first, then lowest real E2E delay
+    passed.sort(key=lambda x: (x["dc"], x["delay"]))
+    selected = passed[:limit]
+
+    result = []
+    for idx, n in enumerate(selected, 1):
+        name = f"{country}-{idx:02d}-{n['hostname']}-{n['short_hash']}"
+        result.append({"name": name, **n})
+    return result
+
+
 def dump_provider_yaml(nodes: list, title: str) -> str:
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     lines = [
         f"# {title}",
-        f"# Updated: {now} | Nodes: {len(nodes)}",
+        f"# Updated: {now} | Verified E2E Nodes: {len(nodes)}",
         "proxies:",
     ]
     for n in nodes:
-        lines.append(f'  - name: "{n["name"]}"')
-        lines.append("    dialer-proxy: 前置")
-        lines.append("    type: openvpn")
-        lines.append(f'    server: {n["server"]}')
-        lines.append(f'    port: {n["port"]}')
-        lines.append("    proto: tcp")
-        lines.append("    udp: false")
-        lines.append('    username: "vpn"')
-        lines.append('    password: "vpn"')
-        lines.append(f'    cipher: {n["cipher"]}')
-        lines.append(f'    data-ciphers: [{n["cipher"]}]')
-        lines.append(f'    data-ciphers-fallback: {n["cipher"]}')
-        lines.append(f'    auth: {n["auth"]}')
-        lines.append('    comp-lzo: "no"')
-        lines.append("    ca: |")
-        lines.append(indent_block(n["ca"], 6))
-        lines.append("    cert: |")
-        lines.append(indent_block(n["cert"], 6))
-        lines.append("    key: |")
-        lines.append(indent_block(n["key"], 6))
+        lines.extend(format_proxy_yaml(n, n["name"], include_dialer=True))
     return "\n".join(lines) + "\n"
 
 
 def main():
+    mihomo_bin = os.environ.get("MIHOMO_BIN") or shutil.which("mihomo")
+    if not mihomo_bin or not os.path.exists(mihomo_bin):
+        print("Error: MIHOMO_BIN not found; real E2E OpenVPN testing requires mihomo binary.", file=sys.stderr)
+        sys.exit(1)
+
     csv_text = fetch_csv_text()
     clean_lines = [
         line for line in csv_text.splitlines()
@@ -207,25 +324,41 @@ def main():
     ]
     rows = list(csv.reader(io.StringIO("\n".join(clean_lines))))
 
-    jp_nodes = collect_country_nodes(rows, "JP", limit=8)
-    kr_nodes = collect_country_nodes(rows, "KR", limit=8)
+    jp_cands = gather_candidates(rows, "JP", CANDIDATE_LIMIT_PER_COUNTRY)
+    kr_cands = gather_candidates(rows, "KR", CANDIDATE_LIMIT_PER_COUNTRY)
 
-    if not jp_nodes and not kr_nodes:
-        print("Error: No JP/KR nodes parsed.", file=sys.stderr)
+    all_cands = jp_cands + kr_cands
+    if not all_cands:
+        print("Error: No JP/KR TCP OpenVPN candidates found.", file=sys.stderr)
         sys.exit(1)
 
-    outputs = {
-        "vpngate-jp.yaml": dump_provider_yaml(jp_nodes, "VPN Gate JP OpenVPN Pool (PC)"),
-        "vpngate-kr.yaml": dump_provider_yaml(kr_nodes, "VPN Gate KR OpenVPN Pool (PC)"),
-        "vpngate-jp-lite.yaml": dump_provider_yaml(jp_nodes[:4], "VPN Gate JP OpenVPN Pool (iOS Lite)"),
-        "vpngate-kr-lite.yaml": dump_provider_yaml(kr_nodes[:4], "VPN Gate KR OpenVPN Pool (iOS Lite)"),
-    }
+    print(f"Running real Mihomo OpenVPN E2E tests on {len(all_cands)} candidates...")
+    delays = real_mihomo_test(mihomo_bin, all_cands)
+
+    jp_nodes = select_verified(jp_cands, delays, "JP", TARGET_PER_COUNTRY)
+    kr_nodes = select_verified(kr_cands, delays, "KR", TARGET_PER_COUNTRY)
+
+    print(f"Verified working nodes: JP={len(jp_nodes)}/{TARGET_PER_COUNTRY}, KR={len(kr_nodes)}/{TARGET_PER_COUNTRY}")
+    if not jp_nodes and not kr_nodes:
+        print("Error: 0 nodes passed real E2E test; keeping previous YAML files.", file=sys.stderr)
+        sys.exit(1)
+
+    # Write both standard and lite filenames with the same top-4 verified working nodes
+    # so existing PC and iOS configs work immediately without re-importing.
+    outputs = {}
+    if jp_nodes:
+        jp_yaml = dump_provider_yaml(jp_nodes, "VPN Gate JP OpenVPN Pool (Top 4 Verified)")
+        outputs["vpngate-jp.yaml"] = jp_yaml
+        outputs["vpngate-jp-lite.yaml"] = jp_yaml
+    if kr_nodes:
+        kr_yaml = dump_provider_yaml(kr_nodes, "VPN Gate KR OpenVPN Pool (Top 4 Verified)")
+        outputs["vpngate-kr.yaml"] = kr_yaml
+        outputs["vpngate-kr-lite.yaml"] = kr_yaml
+
     for filename, content in outputs.items():
         with open(filename, "w", encoding="utf-8", newline="\n") as f:
             f.write(content)
         print(f"Wrote {filename}")
-
-    print(f"Done: JP={len(jp_nodes)}, KR={len(kr_nodes)}")
 
 
 if __name__ == "__main__":
