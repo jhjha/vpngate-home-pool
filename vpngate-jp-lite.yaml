@@ -1,11 +1,11 @@
-# VPN Gate JP OpenVPN Pool (Top 4 Verified)
-# Updated: 2026-12-29 12:07 UTC | Verified E2E Nodes: 4
+# VPN Gate JP OpenVPN Pool (Top 4 Clean & Verified)
+# Updated: 2026-12-29 12:14 UTC | Verified Clean & Working Nodes: 4
 proxies:
-  - name: "JP-01-vpn167421173-cd98"
+  - name: "JP-01-Unk-vpn694032449-b64b"
     dialer-proxy: 前置
     type: openvpn
-    server: 122.16.186.38
-    port: 1771
+    server: 59.129.182.187
+    port: 1830
     proto: tcp
     udp: false
     username: "vpn"
@@ -93,11 +93,11 @@ proxies:
       wmE9Mmlbq1emDeROivjCfoGhR3kZXW1pTKlLh6ZMUQUOpptdXva8XxfoqQwa3enA
       M7muBbF0XN7VO80iJPv+PmIZdEIAkpwKfi201YB+BafCIuGxIF50Vg==
       -----END RSA PRIVATE KEY-----
-  - name: "JP-02-vpn384166385-8a76"
+  - name: "JP-02-Unk-vpn335216839-0925"
     dialer-proxy: 前置
     type: openvpn
-    server: 39.110.20.185
-    port: 1544
+    server: 111.234.171.38
+    port: 1379
     proto: tcp
     udp: false
     username: "vpn"
@@ -185,11 +185,11 @@ proxies:
       wmE9Mmlbq1emDeROivjCfoGhR3kZXW1pTKlLh6ZMUQUOpptdXva8XxfoqQwa3enA
       M7muBbF0XN7VO80iJPv+PmIZdEIAkpwKfi201YB+BafCIuGxIF50Vg==
       -----END RSA PRIVATE KEY-----
-  - name: "JP-03-vpn150365618-e062"
+  - name: "JP-03-Unk-vpn851348410-0f44"
     dialer-proxy: 前置
     type: openvpn
-    server: 60.73.48.68
-    port: 1680
+    server: 60.95.67.209
+    port: 1241
     proto: tcp
     udp: false
     username: "vpn"
@@ -277,11 +277,11 @@ proxies:
       wmE9Mmlbq1emDeROivjCfoGhR3kZXW1pTKlLh6ZMUQUOpptdXva8XxfoqQwa3enA
       M7muBbF0XN7VO80iJPv+PmIZdEIAkpwKfi201YB+BafCIuGxIF50Vg==
       -----END RSA PRIVATE KEY-----
-  - name: "JP-04-vpn271427166-f33d"
+  - name: "JP-04-Unk-vpn960273320-ffd5"
     dialer-proxy: 前置
     type: openvpn
-    server: 106.155.98.6
-    port: 1652
+    server: 122.132.7.212
+    port: 1571
     proto: tcp
     udp: false
     username: "vpn"
