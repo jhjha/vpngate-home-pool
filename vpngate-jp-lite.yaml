@@ -1,11 +1,11 @@
-# VPN Gate JP OpenVPN Pool (iOS Lite)
-# Updated: 2026-12-29 11:49 UTC | Nodes: 4
+# VPN Gate JP OpenVPN Pool (Top 4 Verified)
+# Updated: 2026-12-29 12:07 UTC | Verified E2E Nodes: 4
 proxies:
-  - name: "JP-01-public-vpn-239-e356"
+  - name: "JP-01-vpn167421173-cd98"
     dialer-proxy: 前置
     type: openvpn
-    server: 219.100.37.189
-    port: 443
+    server: 122.16.186.38
+    port: 1771
     proto: tcp
     udp: false
     username: "vpn"
@@ -93,11 +93,11 @@ proxies:
       wmE9Mmlbq1emDeROivjCfoGhR3kZXW1pTKlLh6ZMUQUOpptdXva8XxfoqQwa3enA
       M7muBbF0XN7VO80iJPv+PmIZdEIAkpwKfi201YB+BafCIuGxIF50Vg==
       -----END RSA PRIVATE KEY-----
-  - name: "JP-02-public-vpn-136-b898"
+  - name: "JP-02-vpn384166385-8a76"
     dialer-proxy: 前置
     type: openvpn
-    server: 219.100.37.92
-    port: 443
+    server: 39.110.20.185
+    port: 1544
     proto: tcp
     udp: false
     username: "vpn"
@@ -185,11 +185,11 @@ proxies:
       wmE9Mmlbq1emDeROivjCfoGhR3kZXW1pTKlLh6ZMUQUOpptdXva8XxfoqQwa3enA
       M7muBbF0XN7VO80iJPv+PmIZdEIAkpwKfi201YB+BafCIuGxIF50Vg==
       -----END RSA PRIVATE KEY-----
-  - name: "JP-03-public-vpn-155-4ab7"
+  - name: "JP-03-vpn150365618-e062"
     dialer-proxy: 前置
     type: openvpn
-    server: 219.100.37.110
-    port: 443
+    server: 60.73.48.68
+    port: 1680
     proto: tcp
     udp: false
     username: "vpn"
@@ -277,11 +277,11 @@ proxies:
       wmE9Mmlbq1emDeROivjCfoGhR3kZXW1pTKlLh6ZMUQUOpptdXva8XxfoqQwa3enA
       M7muBbF0XN7VO80iJPv+PmIZdEIAkpwKfi201YB+BafCIuGxIF50Vg==
       -----END RSA PRIVATE KEY-----
-  - name: "JP-04-public-vpn-66-7656"
+  - name: "JP-04-vpn271427166-f33d"
     dialer-proxy: 前置
     type: openvpn
-    server: 219.100.37.52
-    port: 443
+    server: 106.155.98.6
+    port: 1652
     proto: tcp
     udp: false
     username: "vpn"

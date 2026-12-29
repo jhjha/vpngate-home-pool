@@ -1,10 +1,10 @@
-# VPN Gate KR OpenVPN Pool (iOS Lite)
-# Updated: 2026-12-29 11:49 UTC | Nodes: 4
+# VPN Gate KR OpenVPN Pool (Top 4 Verified)
+# Updated: 2026-12-29 12:07 UTC | Verified E2E Nodes: 4
 proxies:
-  - name: "KR-01-vpn498800789-079d"
+  - name: "KR-01-vpn112085302-90e5"
     dialer-proxy: 前置
     type: openvpn
-    server: 1.230.209.219
+    server: 58.120.95.249
     port: 995
     proto: tcp
     udp: false
@@ -93,11 +93,11 @@ proxies:
       wmE9Mmlbq1emDeROivjCfoGhR3kZXW1pTKlLh6ZMUQUOpptdXva8XxfoqQwa3enA
       M7muBbF0XN7VO80iJPv+PmIZdEIAkpwKfi201YB+BafCIuGxIF50Vg==
       -----END RSA PRIVATE KEY-----
-  - name: "KR-02-vpn677966211-03f7"
+  - name: "KR-02-vpn673197455-ec19"
     dialer-proxy: 前置
     type: openvpn
-    server: 124.254.220.203
-    port: 1567
+    server: 220.126.84.181
+    port: 1323
     proto: tcp
     udp: false
     username: "vpn"
@@ -185,11 +185,11 @@ proxies:
       wmE9Mmlbq1emDeROivjCfoGhR3kZXW1pTKlLh6ZMUQUOpptdXva8XxfoqQwa3enA
       M7muBbF0XN7VO80iJPv+PmIZdEIAkpwKfi201YB+BafCIuGxIF50Vg==
       -----END RSA PRIVATE KEY-----
-  - name: "KR-03-vpn976389252-168f"
+  - name: "KR-03-vpn598536066-871d"
     dialer-proxy: 前置
     type: openvpn
-    server: 220.93.26.44
-    port: 1341
+    server: 121.157.204.138
+    port: 1250
     proto: tcp
     udp: false
     username: "vpn"
@@ -277,10 +277,10 @@ proxies:
       wmE9Mmlbq1emDeROivjCfoGhR3kZXW1pTKlLh6ZMUQUOpptdXva8XxfoqQwa3enA
       M7muBbF0XN7VO80iJPv+PmIZdEIAkpwKfi201YB+BafCIuGxIF50Vg==
       -----END RSA PRIVATE KEY-----
-  - name: "KR-04-vpn587535377-5073"
+  - name: "KR-04-vpn713036105-cd63"
     dialer-proxy: 前置
     type: openvpn
-    server: 183.97.226.15
+    server: 115.23.149.216
     port: 995
     proto: tcp
     udp: false
