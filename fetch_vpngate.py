@@ -285,107 +285,136 @@ def parse_abuser_score(val) -> float | None:
     return float(m.group(1)) if m else None
 
 
-def check_ip_purity(ip: str) -> dict:
-    """Query ipapi.is for residential/ISP status, VPN/proxy/abuser flags, and abuser_score."""
+def batch_check_ip_api(ips: list) -> dict:
+    """Batch query up to 100 IPs in a single free request via ip-api.com."""
+    result = {}
+    if not ips:
+        return result
+    url = "http://ip-api.com/batch?fields=status,query,countryCode,isp,org,hosting,proxy,mobile"
+    for i in range(0, len(ips), 100):
+        chunk = ips[i : i + 100]
+        payload = json.dumps(chunk).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            headers={
+                "Content-Type": "application/json",
+                "User-Agent": "Mozilla/5.0 (compatible; VPNGatePurity/2.0)",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                items = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                if isinstance(items, list):
+                    for item in items:
+                        if isinstance(item, dict) and item.get("status") == "success":
+                            result[item["query"]] = item
+        except Exception as e:
+            print(f"  [WARN] ip-api.com batch failed: {e}")
+    return result
+
+
+def check_ipapi_is(ip: str) -> dict | None:
+    """Optional secondary risk-score check via ipapi.is (returns None if rate-limited)."""
     url = f"https://api.ipapi.is/?q={urllib.parse.quote(ip)}"
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible; VPNGatePurity/1.0)"})
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible; VPNGatePurity/2.0)"})
     try:
-        with urllib.request.urlopen(req, timeout=8) as resp:
+        with urllib.request.urlopen(req, timeout=6) as resp:
             if resp.status != 200:
-                raise RuntimeError(f"HTTP {resp.status}")
+                return None
             data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            if isinstance(data, dict) and "error" not in data:
+                return data
     except Exception:
-        return {
-            "checked": False,
-            "tier": 2,
-            "risk_score": 0.5,
-            "label": "Unk",
-            "summary": "lookup-failed",
-        }
-
-    if not isinstance(data, dict) or "error" in data:
-        return {
-            "checked": False,
-            "tier": 2,
-            "risk_score": 0.5,
-            "label": "Unk",
-            "summary": str(data.get("error") if isinstance(data, dict) else data)[:40],
-        }
-
-    is_dc = bool(data.get("is_datacenter", False))
-    is_tor = bool(data.get("is_tor", False))
-    is_abuser = bool(data.get("is_abuser", False))
-    is_vpn = bool(data.get("is_vpn", False))
-    is_proxy = bool(data.get("is_proxy", False))
-
-    asn_obj = data.get("asn") if isinstance(data.get("asn"), dict) else {}
-    comp_obj = data.get("company") if isinstance(data.get("company"), dict) else {}
-
-    asn_type = str(asn_obj.get("type") or "").lower()
-    comp_type = str(comp_obj.get("type") or "").lower()
-    is_isp = (asn_type == "isp") or (comp_type == "isp")
-
-    s1 = parse_abuser_score(comp_obj.get("abuser_score"))
-    s2 = parse_abuser_score(asn_obj.get("abuser_score"))
-    scores = [s for s in (s1, s2) if s is not None]
-    risk_score = max(scores) if scores else 0.05
-
-    # Purity tier (lower is cleaner)
-    if not is_dc and not is_tor and not is_abuser and not is_vpn and not is_proxy and is_isp:
-        tier = 0
-    elif not is_dc and not is_tor and not is_abuser and is_isp:
-        tier = 1
-    elif not is_dc and not is_tor and not is_abuser:
-        tier = 2
-    else:
-        tier = 3
-
-    if is_dc:
-        label = "DC"
-    elif is_abuser or is_tor:
-        label = "Risk"
-    elif risk_score <= 0.0025:
-        label = "VLow"
-    elif risk_score <= 0.01:
-        label = "Low"
-    elif risk_score <= 0.05:
-        label = "Med"
-    else:
-        label = "High"
-
-    flags = []
-    if is_isp:
-        flags.append("ISP")
-    if is_dc:
-        flags.append("DC")
-    if is_vpn:
-        flags.append("VPN")
-    if is_proxy:
-        flags.append("Proxy")
-    if is_abuser:
-        flags.append("Abuser")
-    if not flags:
-        flags.append(asn_type or comp_type or "other")
-
-    summary = f"tier={tier} {','.join(flags)} score={risk_score:.4f} ({label})"
-    return {
-        "checked": True,
-        "tier": tier,
-        "risk_score": risk_score,
-        "label": label,
-        "summary": summary,
-    }
+        return None
+    return None
 
 
 def enrich_purity(passed_nodes: list) -> dict:
     purity_map = {}
     unique_ips = sorted({n["server"] for n in passed_nodes})
-    print(f"Checking IP purity via ipapi.is for {len(unique_ips)} working nodes...")
-    with ThreadPoolExecutor(max_workers=4) as ex:
-        fut_map = {ex.submit(check_ip_purity, ip): ip for ip in unique_ips}
-        for fut in as_completed(fut_map):
-            ip = fut_map[fut]
-            purity_map[ip] = fut.result()
+    print(f"Checking IP purity via ip-api.com batch for {len(unique_ips)} working nodes...")
+    ipapi_batch = batch_check_ip_api(unique_ips)
+    print(f"  ip-api.com returned purity data for {len(ipapi_batch)}/{len(unique_ips)} IPs")
+
+    for ip in unique_ips:
+        info = ipapi_batch.get(ip)
+        if not info:
+            purity_map[ip] = {
+                "tier": 2,
+                "risk_score": 0.5,
+                "label": "Unk",
+                "summary": "lookup-failed",
+            }
+            continue
+
+        is_hosting = bool(info.get("hosting", False))
+        is_proxy = bool(info.get("proxy", False))
+        is_mobile = bool(info.get("mobile", False))
+        isp = str(info.get("isp") or info.get("org") or "")[:28]
+
+        # Tier 0: true residential/mobile, NOT hosting, NOT flagged as proxy/VPN
+        # Tier 1: true residential/mobile (NOT hosting), but flagged as proxy/VPN
+        # Tier 3: datacenter / hosting
+        if not is_hosting and not is_proxy:
+            tier = 0
+            label = "Clean"
+            risk_score = 0.001 if not is_mobile else 0.0005
+        elif not is_hosting and is_proxy:
+            tier = 1
+            label = "Res"
+            risk_score = 0.02
+        else:
+            tier = 3
+            label = "DC"
+            risk_score = 0.8
+
+        flags = []
+        if is_mobile:
+            flags.append("Mobile")
+        elif not is_hosting:
+            flags.append("ISP")
+        else:
+            flags.append("Hosting/DC")
+        if is_proxy:
+            flags.append("ProxyFlag")
+        else:
+            flags.append("NoProxyFlag")
+
+        purity_map[ip] = {
+            "tier": tier,
+            "risk_score": risk_score,
+            "label": label,
+            "summary": f"tier={tier} {','.join(flags)} isp='{isp}'",
+        }
+
+    # Optional secondary enrichment on top clean candidates via ipapi.is (gentle serial probe)
+    clean_ips = [ip for ip, p in purity_map.items() if p["tier"] <= 1][:10]
+    enriched = 0
+    for ip in clean_ips:
+        d2 = check_ipapi_is(ip)
+        if not d2:
+            break  # Stop immediately if rate-limited
+        enriched += 1
+        asn_obj = d2.get("asn") if isinstance(d2.get("asn"), dict) else {}
+        comp_obj = d2.get("company") if isinstance(d2.get("company"), dict) else {}
+        s1 = parse_abuser_score(comp_obj.get("abuser_score"))
+        s2 = parse_abuser_score(asn_obj.get("abuser_score"))
+        scores = [s for s in (s1, s2) if s is not None]
+        if scores:
+            purity_map[ip]["risk_score"] = max(scores)
+        if d2.get("is_datacenter"):
+            purity_map[ip]["tier"] = 3
+            purity_map[ip]["label"] = "DC"
+        elif d2.get("is_abuser") or d2.get("is_tor"):
+            purity_map[ip]["tier"] = max(purity_map[ip]["tier"], 2)
+            purity_map[ip]["label"] = "Risk"
+        purity_map[ip]["summary"] += f" ipapi_score={purity_map[ip]['risk_score']:.4f}"
+        time.sleep(0.25)
+
+    if enriched:
+        print(f"  ipapi.is secondary check enriched {enriched} IPs")
     return purity_map
 
 
