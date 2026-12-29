@@ -1,0 +1,148 @@
+{
+  "repo": "jhjha/vpngate-home-pool",
+  "workflow": "update.yml",
+  "updated_at": "2026-12-30 02:15 CST",
+  "stability": {
+    "level": "yellow",
+    "title": "观察期 / 轻微波动",
+    "message": "日本槽位今日保活 3 / 换 1（平均存活 1.8 天），固定用保活槽位更稳。",
+    "jp_avg_days": 1.8,
+    "jp_max_days": 2,
+    "jp_kept": 3,
+    "jp_replaced": 1,
+    "kr_avg_days": 1.2,
+    "kr_max_days": 2,
+    "kr_kept": 1,
+    "kr_replaced": 3
+  },
+  "history": [
+    {
+      "date": "2026-12-30",
+      "updated_at": "2026-12-30 02:15 CST",
+      "jp_kept": 3,
+      "jp_replaced": 1,
+      "kr_kept": 1,
+      "kr_replaced": 3,
+      "jp_avg_days": 1.8,
+      "kr_avg_days": 1.2
+    }
+  ],
+  "slots": {
+    "JP": [
+      {
+        "slot": 1,
+        "country": "JP",
+        "name": "JP-01-Unk-vpn711677985-20af",
+        "server": "60.126.0.2",
+        "port": 1730,
+        "first_seen": "2026-12-30",
+        "last_checked": "2026-12-30",
+        "consecutive_days": 1,
+        "label": "Unk",
+        "isp": "Unknown",
+        "status": "NEW",
+        "delay": 1096
+      },
+      {
+        "slot": 2,
+        "country": "JP",
+        "name": "JP-02-Clean-vpn166502723-ae4c",
+        "server": "60.99.134.36",
+        "port": 1403,
+        "first_seen": "2026-12-29",
+        "last_checked": "2026-12-30",
+        "consecutive_days": 2,
+        "label": "Unk",
+        "isp": "Unknown",
+        "status": "KEPT",
+        "delay": 1153
+      },
+      {
+        "slot": 3,
+        "country": "JP",
+        "name": "JP-03-Clean-vpn657011480-3d3b",
+        "server": "115.124.147.224",
+        "port": 1869,
+        "first_seen": "2026-12-29",
+        "last_checked": "2026-12-30",
+        "consecutive_days": 2,
+        "label": "Unk",
+        "isp": "Unknown",
+        "status": "KEPT",
+        "delay": 1460
+      },
+      {
+        "slot": 4,
+        "country": "JP",
+        "name": "JP-04-Res-vpn500578298-ed01",
+        "server": "118.156.130.103",
+        "port": 1538,
+        "first_seen": "2026-12-29",
+        "last_checked": "2026-12-30",
+        "consecutive_days": 2,
+        "label": "Unk",
+        "isp": "Unknown",
+        "status": "KEPT",
+        "delay": 1155
+      }
+    ],
+    "KR": [
+      {
+        "slot": 1,
+        "country": "KR",
+        "name": "KR-01-Unk-vpn885473720-fce2",
+        "server": "117.123.68.21",
+        "port": 995,
+        "first_seen": "2026-12-30",
+        "last_checked": "2026-12-30",
+        "consecutive_days": 1,
+        "label": "Unk",
+        "isp": "Unknown",
+        "status": "NEW",
+        "delay": 1108
+      },
+      {
+        "slot": 2,
+        "country": "KR",
+        "name": "KR-02-Unk-vpn313325973-7ebd",
+        "server": "119.195.5.247",
+        "port": 995,
+        "first_seen": "2026-12-30",
+        "last_checked": "2026-12-30",
+        "consecutive_days": 1,
+        "label": "Unk",
+        "isp": "Unknown",
+        "status": "NEW",
+        "delay": 1132
+      },
+      {
+        "slot": 3,
+        "country": "KR",
+        "name": "KR-03-Unk-vpn439257550-d81f",
+        "server": "210.105.176.238",
+        "port": 1709,
+        "first_seen": "2026-12-30",
+        "last_checked": "2026-12-30",
+        "consecutive_days": 1,
+        "label": "Unk",
+        "isp": "Unknown",
+        "status": "NEW",
+        "delay": 1135
+      },
+      {
+        "slot": 4,
+        "country": "KR",
+        "name": "KR-04-Clean-vpn806960008-9bea",
+        "server": "222.120.111.171",
+        "port": 995,
+        "first_seen": "2026-12-29",
+        "last_checked": "2026-12-30",
+        "consecutive_days": 2,
+        "label": "Unk",
+        "isp": "Unknown",
+        "status": "KEPT",
+        "delay": 1263
+      }
+    ]
+  }
+}

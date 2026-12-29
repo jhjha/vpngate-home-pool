@@ -1,11 +1,11 @@
 # VPN Gate JP OpenVPN Pool (Top 4 Sticky & Clean)
-# Updated: 2026-12-29 21:11 CST | Sticky Verified Nodes: 4
+# Updated: 2026-12-30 02:15 CST | Sticky Verified Nodes: 4
 proxies:
-  - name: "JP-01-Clean-vpn655036513-4bc7"
+  - name: "JP-01-Unk-vpn711677985-20af"
     dialer-proxy: 前置
     type: openvpn
-    server: 116.12.3.7
-    port: 1331
+    server: 60.126.0.2
+    port: 1730
     proto: tcp
     udp: false
     username: "vpn"
