@@ -303,13 +303,13 @@ def check_ip_purity(ip: str) -> dict:
             "summary": "lookup-failed",
         }
 
-    if "error" in data:
+    if not isinstance(data, dict) or "error" in data:
         return {
             "checked": False,
             "tier": 2,
             "risk_score": 0.5,
             "label": "Unk",
-            "summary": str(data.get("error"))[:40],
+            "summary": str(data.get("error") if isinstance(data, dict) else data)[:40],
         }
 
     is_dc = bool(data.get("is_datacenter", False))
@@ -318,12 +318,15 @@ def check_ip_purity(ip: str) -> dict:
     is_vpn = bool(data.get("is_vpn", False))
     is_proxy = bool(data.get("is_proxy", False))
 
-    asn_type = ((data.get("asn") or {}).get("type") or "").lower()
-    comp_type = ((data.get("company") or {}).get("type") or "").lower()
+    asn_obj = data.get("asn") if isinstance(data.get("asn"), dict) else {}
+    comp_obj = data.get("company") if isinstance(data.get("company"), dict) else {}
+
+    asn_type = str(asn_obj.get("type") or "").lower()
+    comp_type = str(comp_obj.get("type") or "").lower()
     is_isp = (asn_type == "isp") or (comp_type == "isp")
 
-    s1 = parse_abuser_score((data.get("company") or {}).get("abuser_score"))
-    s2 = parse_abuser_score((data.get("asn") or {}).get("abuser_score"))
+    s1 = parse_abuser_score(comp_obj.get("abuser_score"))
+    s2 = parse_abuser_score(asn_obj.get("abuser_score"))
     scores = [s for s in (s1, s2) if s is not None]
     risk_score = max(scores) if scores else 0.05
 
