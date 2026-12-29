@@ -43,7 +43,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add vpngate-jp.yaml vpngate-kr.yaml vpngate-jp-lite.yaml vpngate-kr-lite.yaml state.json README.md
+          git add vpngate-jp.yaml vpngate-kr.yaml vpngate-jp-lite.yaml vpngate-kr-lite.yaml state.json dashboard.json README.md
           if git diff --cached --quiet; then
             echo "No changes to commit."
           else
