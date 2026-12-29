@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
-"""Fetch JP/KR OpenVPN TCP nodes from VPN Gate, test REAL end-to-end OpenVPN connectivity
-via Mihomo (Clash Meta) core, and export top 4 working lowest-latency nodes per country.
+"""Fetch JP/KR OpenVPN TCP nodes from VPN Gate:
+1. Fast TCP pre-filter
+2. Real end-to-end OpenVPN + HTTPS connectivity test via headless Mihomo core
+3. IP purity / risk check via ipapi.is (ISP vs datacenter, abuser/VPN flags, abuser_score)
+4. Pick top 4 cleanest & lowest-latency working nodes per country (JP & KR).
 """
 
 import base64
@@ -40,7 +43,7 @@ DATACENTER_KEYWORDS = (
 
 
 def fetch_csv_text() -> str:
-    headers = {"User-Agent": "Mozilla/5.0 (compatible; VPNGateFetcher/2.0)"}
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; VPNGateFetcher/3.0)"}
     last_err = None
     for url in API_URLS:
         try:
@@ -104,7 +107,7 @@ def tcp_check(server: str, port: int, timeout: float = 2.5) -> bool:
         return False
 
 
-def is_datacenter(operator: str, hostname: str) -> bool:
+def is_datacenter_hint(operator: str, hostname: str) -> bool:
     s = f"{operator} {hostname}".lower()
     return any(k in s for k in DATACENTER_KEYWORDS)
 
@@ -131,9 +134,9 @@ def gather_candidates(rows: list, country: str, max_candidates: int) -> list:
             score = int(row[2])
         except ValueError:
             score = 0
-        hostname = re.sub(r"[^a-zA-Z0-9_-]", "", row[0].strip())[:24] or "node"
+        hostname = re.sub(r"[^a-zA-Z0-9_-]", "", row[0].strip())[:18] or "node"
         operator = row[12].strip()
-        dc = is_datacenter(operator, hostname)
+        dc_hint = is_datacenter_hint(operator, hostname)
         short_hash = hashlib.md5(f"{ovpn['server']}:{ovpn['port']}".encode()).hexdigest()[:4]
         candidates.append({
             "country": country,
@@ -141,14 +144,12 @@ def gather_candidates(rows: list, country: str, max_candidates: int) -> list:
             "short_hash": short_hash,
             "temp_name": f"{country}-{hostname}-{short_hash}",
             "score": score,
-            "dc": dc,
+            "dc_hint": dc_hint,
             **ovpn,
         })
 
-    # Prefer residential first, then highest score
-    candidates.sort(key=lambda x: (x["dc"], -x["score"]))
+    candidates.sort(key=lambda x: (x["dc_hint"], -x["score"]))
 
-    # Fast TCP pre-filter so Mihomo only tests reachable ports
     pool = candidates[: max_candidates * 2]
     tcp_alive = []
     with ThreadPoolExecutor(max_workers=20) as ex:
@@ -158,7 +159,7 @@ def gather_candidates(rows: list, country: str, max_candidates: int) -> list:
             if fut.result():
                 tcp_alive.append(c)
 
-    tcp_alive.sort(key=lambda x: (x["dc"], -x["score"]))
+    tcp_alive.sort(key=lambda x: (x["dc_hint"], -x["score"]))
     print(f"[{country}] Parsed={len(candidates)}, TCP-open={len(tcp_alive)}")
     return tcp_alive[:max_candidates]
 
@@ -195,7 +196,7 @@ def format_proxy_yaml(n: dict, name: str, include_dialer: bool) -> list:
     return lines
 
 
-def test_delay_via_mihomo(api_base: str, proxy_name: str, timeout_ms: int) -> int | None:
+def test_delay_via_mihomo(api_base: str, proxy_name: str, timeout_ms: int):
     encoded = urllib.parse.quote(proxy_name, safe="")
     qs = urllib.parse.urlencode({"timeout": timeout_ms, "url": TEST_URL})
     url = f"{api_base}/proxies/{encoded}/delay?{qs}"
@@ -213,7 +214,6 @@ def test_delay_via_mihomo(api_base: str, proxy_name: str, timeout_ms: int) -> in
 
 
 def real_mihomo_test(mihomo_bin: str, all_candidates: list) -> dict:
-    """Start a temporary headless Mihomo core and run real OpenVPN E2E delay tests."""
     tmpdir = tempfile.mkdtemp(prefix="mihomo_test_")
     cfg_path = os.path.join(tmpdir, "config.yaml")
     ctrl_port = 19090
@@ -243,7 +243,6 @@ def real_mihomo_test(mihomo_bin: str, all_candidates: list) -> dict:
 
     delays = {}
     try:
-        # Wait for controller API to become ready
         ready = False
         for _ in range(30):
             try:
@@ -258,7 +257,6 @@ def real_mihomo_test(mihomo_bin: str, all_candidates: list) -> dict:
             stderr_out = proc.stderr.read().decode("utf-8", errors="ignore") if proc.stderr else ""
             raise RuntimeError(f"Mihomo controller failed to start: {stderr_out[:500]}")
 
-        # Test all candidates with moderate concurrency so OpenVPN handshakes don't starve
         with ThreadPoolExecutor(max_workers=8) as ex:
             fut_map = {
                 ex.submit(test_delay_via_mihomo, api_base, c["temp_name"], TEST_TIMEOUT_MS): c
@@ -269,7 +267,6 @@ def real_mihomo_test(mihomo_bin: str, all_candidates: list) -> dict:
                 d = fut.result()
                 if d is not None:
                     delays[c["temp_name"]] = d
-                    print(f"  [PASS] {c['temp_name']} ({c['server']}:{c['port']}) -> {d} ms")
     finally:
         proc.terminate()
         try:
@@ -281,20 +278,131 @@ def real_mihomo_test(mihomo_bin: str, all_candidates: list) -> dict:
     return delays
 
 
-def select_verified(candidates: list, delays: dict, country: str, limit: int) -> list:
+def parse_abuser_score(val) -> float | None:
+    if not val:
+        return None
+    m = re.search(r"(\d+(?:\.\d+)?)", str(val))
+    return float(m.group(1)) if m else None
+
+
+def check_ip_purity(ip: str) -> dict:
+    """Query ipapi.is for residential/ISP status, VPN/proxy/abuser flags, and abuser_score."""
+    url = f"https://api.ipapi.is/?q={urllib.parse.quote(ip)}"
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible; VPNGatePurity/1.0)"})
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            if resp.status != 200:
+                raise RuntimeError(f"HTTP {resp.status}")
+            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+    except Exception:
+        return {
+            "checked": False,
+            "tier": 2,
+            "risk_score": 0.5,
+            "label": "Unk",
+            "summary": "lookup-failed",
+        }
+
+    if "error" in data:
+        return {
+            "checked": False,
+            "tier": 2,
+            "risk_score": 0.5,
+            "label": "Unk",
+            "summary": str(data.get("error"))[:40],
+        }
+
+    is_dc = bool(data.get("is_datacenter", False))
+    is_tor = bool(data.get("is_tor", False))
+    is_abuser = bool(data.get("is_abuser", False))
+    is_vpn = bool(data.get("is_vpn", False))
+    is_proxy = bool(data.get("is_proxy", False))
+
+    asn_type = ((data.get("asn") or {}).get("type") or "").lower()
+    comp_type = ((data.get("company") or {}).get("type") or "").lower()
+    is_isp = (asn_type == "isp") or (comp_type == "isp")
+
+    s1 = parse_abuser_score((data.get("company") or {}).get("abuser_score"))
+    s2 = parse_abuser_score((data.get("asn") or {}).get("abuser_score"))
+    scores = [s for s in (s1, s2) if s is not None]
+    risk_score = max(scores) if scores else 0.05
+
+    # Purity tier (lower is cleaner)
+    if not is_dc and not is_tor and not is_abuser and not is_vpn and not is_proxy and is_isp:
+        tier = 0
+    elif not is_dc and not is_tor and not is_abuser and is_isp:
+        tier = 1
+    elif not is_dc and not is_tor and not is_abuser:
+        tier = 2
+    else:
+        tier = 3
+
+    if is_dc:
+        label = "DC"
+    elif is_abuser or is_tor:
+        label = "Risk"
+    elif risk_score <= 0.0025:
+        label = "VLow"
+    elif risk_score <= 0.01:
+        label = "Low"
+    elif risk_score <= 0.05:
+        label = "Med"
+    else:
+        label = "High"
+
+    flags = []
+    if is_isp:
+        flags.append("ISP")
+    if is_dc:
+        flags.append("DC")
+    if is_vpn:
+        flags.append("VPN")
+    if is_proxy:
+        flags.append("Proxy")
+    if is_abuser:
+        flags.append("Abuser")
+    if not flags:
+        flags.append(asn_type or comp_type or "other")
+
+    summary = f"tier={tier} {','.join(flags)} score={risk_score:.4f} ({label})"
+    return {
+        "checked": True,
+        "tier": tier,
+        "risk_score": risk_score,
+        "label": label,
+        "summary": summary,
+    }
+
+
+def enrich_purity(passed_nodes: list) -> dict:
+    purity_map = {}
+    unique_ips = sorted({n["server"] for n in passed_nodes})
+    print(f"Checking IP purity via ipapi.is for {len(unique_ips)} working nodes...")
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        fut_map = {ex.submit(check_ip_purity, ip): ip for ip in unique_ips}
+        for fut in as_completed(fut_map):
+            ip = fut_map[fut]
+            purity_map[ip] = fut.result()
+    return purity_map
+
+
+def select_verified(candidates: list, delays: dict, purity_map: dict, country: str, limit: int) -> list:
     passed = []
     for c in candidates:
         d = delays.get(c["temp_name"])
         if d is not None:
-            passed.append({**c, "delay": d})
+            p = purity_map.get(c["server"], {"tier": 2, "risk_score": 0.5, "label": "Unk", "summary": "n/a"})
+            passed.append({**c, "delay": d, "purity": p})
 
-    # Prefer residential first, then lowest real E2E delay
-    passed.sort(key=lambda x: (x["dc"], x["delay"]))
+    # Rank strictly by: cleanest purity tier -> lowest abuser_score -> lowest real E2E delay
+    passed.sort(key=lambda x: (x["purity"]["tier"], round(x["purity"]["risk_score"], 4), x["delay"]))
     selected = passed[:limit]
 
     result = []
     for idx, n in enumerate(selected, 1):
-        name = f"{country}-{idx:02d}-{n['hostname']}-{n['short_hash']}"
+        label = n["purity"]["label"]
+        name = f"{country}-{idx:02d}-{label}-{n['hostname']}-{n['short_hash']}"
+        print(f"  [SELECTED] {name} ({n['server']}:{n['port']}) delay={n['delay']}ms | {n['purity']['summary']}")
         result.append({"name": name, **n})
     return result
 
@@ -303,7 +411,7 @@ def dump_provider_yaml(nodes: list, title: str) -> str:
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     lines = [
         f"# {title}",
-        f"# Updated: {now} | Verified E2E Nodes: {len(nodes)}",
+        f"# Updated: {now} | Verified Clean & Working Nodes: {len(nodes)}",
         "proxies:",
     ]
     for n in nodes:
@@ -335,23 +443,26 @@ def main():
     print(f"Running real Mihomo OpenVPN E2E tests on {len(all_cands)} candidates...")
     delays = real_mihomo_test(mihomo_bin, all_cands)
 
-    jp_nodes = select_verified(jp_cands, delays, "JP", TARGET_PER_COUNTRY)
-    kr_nodes = select_verified(kr_cands, delays, "KR", TARGET_PER_COUNTRY)
-
-    print(f"Verified working nodes: JP={len(jp_nodes)}/{TARGET_PER_COUNTRY}, KR={len(kr_nodes)}/{TARGET_PER_COUNTRY}")
-    if not jp_nodes and not kr_nodes:
+    passed_all = [c for c in all_cands if c["temp_name"] in delays]
+    print(f"E2E passed total: {len(passed_all)}/{len(all_cands)}")
+    if not passed_all:
         print("Error: 0 nodes passed real E2E test; keeping previous YAML files.", file=sys.stderr)
         sys.exit(1)
 
-    # Write both standard and lite filenames with the same top-4 verified working nodes
-    # so existing PC and iOS configs work immediately without re-importing.
+    purity_map = enrich_purity(passed_all)
+
+    jp_nodes = select_verified(jp_cands, delays, purity_map, "JP", TARGET_PER_COUNTRY)
+    kr_nodes = select_verified(kr_cands, delays, purity_map, "KR", TARGET_PER_COUNTRY)
+
+    print(f"Final selected: JP={len(jp_nodes)}/{TARGET_PER_COUNTRY}, KR={len(kr_nodes)}/{TARGET_PER_COUNTRY}")
+
     outputs = {}
     if jp_nodes:
-        jp_yaml = dump_provider_yaml(jp_nodes, "VPN Gate JP OpenVPN Pool (Top 4 Verified)")
+        jp_yaml = dump_provider_yaml(jp_nodes, "VPN Gate JP OpenVPN Pool (Top 4 Clean & Verified)")
         outputs["vpngate-jp.yaml"] = jp_yaml
         outputs["vpngate-jp-lite.yaml"] = jp_yaml
     if kr_nodes:
-        kr_yaml = dump_provider_yaml(kr_nodes, "VPN Gate KR OpenVPN Pool (Top 4 Verified)")
+        kr_yaml = dump_provider_yaml(kr_nodes, "VPN Gate KR OpenVPN Pool (Top 4 Clean & Verified)")
         outputs["vpngate-kr.yaml"] = kr_yaml
         outputs["vpngate-kr-lite.yaml"] = kr_yaml
 
