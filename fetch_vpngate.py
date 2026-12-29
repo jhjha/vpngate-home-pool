@@ -702,17 +702,85 @@ def main():
                 f.write(kr_yaml)
             print(f"Wrote {fn}")
 
+    # Compute stability summary & update 14-day history
+    today = today_cst_str()
+    updated_at = now_cst_str()
+
+    def slot_stats(slots: list):
+        kept = sum(1 for s in slots if s.get("status") == "KEPT")
+        replaced = sum(1 for s in slots if s.get("status") != "KEPT")
+        avg_days = round(sum(int(s.get("consecutive_days", 1)) for s in slots) / len(slots), 1) if slots else 0.0
+        max_days = max((int(s.get("consecutive_days", 1)) for s in slots), default=0)
+        return kept, replaced, avg_days, max_days
+
+    jp_kept, jp_rep, jp_avg, jp_max = slot_stats(jp_slots)
+    kr_kept, kr_rep, kr_avg, kr_max = slot_stats(kr_slots)
+
+    if jp_avg >= 3.0 and jp_rep == 0:
+        stab_level = "green"
+        stab_title = "较稳定"
+        stab_msg = f"日本家宽平均已连续存活 {jp_avg} 天（最长 {jp_max} 天），今日 0 更换，适合小号专道。"
+    elif jp_rep >= 3 or (jp_avg < 1.5 and jp_rep >= 2):
+        stab_level = "red"
+        stab_title = "波动偏高"
+        stab_msg = f"今日日本槽位更换了 {jp_rep} 个（平均存活 {jp_avg} 天），建议小号专道先切「前置」观察。"
+    else:
+        stab_level = "yellow"
+        stab_title = "观察期 / 轻微波动"
+        stab_msg = f"日本槽位今日保活 {jp_kept} / 换 {jp_rep}（平均存活 {jp_avg} 天），固定用保活槽位更稳。"
+
+    stability = {
+        "level": stab_level,
+        "title": stab_title,
+        "message": stab_msg,
+        "jp_avg_days": jp_avg,
+        "jp_max_days": jp_max,
+        "jp_kept": jp_kept,
+        "jp_replaced": jp_rep,
+        "kr_avg_days": kr_avg,
+        "kr_max_days": kr_max,
+        "kr_kept": kr_kept,
+        "kr_replaced": kr_rep,
+    }
+
+    prev_history = state.get("history", [])
+    if not isinstance(prev_history, list):
+        prev_history = []
+    today_entry = {
+        "date": today,
+        "updated_at": updated_at,
+        "jp_kept": jp_kept,
+        "jp_replaced": jp_rep,
+        "kr_kept": kr_kept,
+        "kr_replaced": kr_rep,
+        "jp_avg_days": jp_avg,
+        "kr_avg_days": kr_avg,
+    }
+    history = [h for h in prev_history if isinstance(h, dict) and h.get("date") != today]
+    history.insert(0, today_entry)
+    history = history[:14]
+
     # Strip temporary fields before writing state.json
     def clean_state_list(slots: list) -> list:
         keep_keys = (
             "slot", "country", "name", "server", "port", "cipher", "auth",
             "ca", "cert", "key", "hostname", "short_hash", "first_seen",
-            "last_checked", "consecutive_days", "label", "isp",
+            "last_checked", "consecutive_days", "label", "isp", "status", "delay",
+        )
+        return [{k: s.get(k) for k in keep_keys} for s in slots]
+
+    def clean_dashboard_list(slots: list) -> list:
+        keep_keys = (
+            "slot", "country", "name", "server", "port",
+            "first_seen", "last_checked", "consecutive_days",
+            "label", "isp", "status", "delay",
         )
         return [{k: s.get(k) for k in keep_keys} for s in slots]
 
     new_state = {
-        "updated_at": now_cst_str(),
+        "updated_at": updated_at,
+        "stability": stability,
+        "history": history,
         "slots": {
             "JP": clean_state_list(jp_slots),
             "KR": clean_state_list(kr_slots),
@@ -721,6 +789,21 @@ def main():
     with open(STATE_FILE, "w", encoding="utf-8", newline="\n") as f:
         json.dump(new_state, f, ensure_ascii=False, indent=2)
     print(f"Wrote {STATE_FILE}")
+
+    dashboard_data = {
+        "repo": "jhjha/vpngate-home-pool",
+        "workflow": "update.yml",
+        "updated_at": updated_at,
+        "stability": stability,
+        "history": history[:7],
+        "slots": {
+            "JP": clean_dashboard_list(jp_slots),
+            "KR": clean_dashboard_list(kr_slots),
+        },
+    }
+    with open("dashboard.json", "w", encoding="utf-8", newline="\n") as f:
+        json.dump(dashboard_data, f, ensure_ascii=False, indent=2)
+    print("Wrote dashboard.json")
 
     with open("README.md", "w", encoding="utf-8", newline="\n") as f:
         f.write(render_readme(jp_slots, kr_slots))
