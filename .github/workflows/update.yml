@@ -21,7 +21,19 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Fetch and build YAML pools
+      - name: Download Mihomo core for real OpenVPN E2E testing
+        run: |
+          URL=$(curl -s https://api.github.com/repos/MetaCubeX/mihomo/releases/latest \
+            | grep -oE 'https://[^"]+mihomo-linux-amd64-v1-[^"]+\.gz' | head -n 1)
+          echo "Downloading: $URL"
+          curl -L "$URL" -o /tmp/mihomo.gz
+          gunzip -f /tmp/mihomo.gz
+          chmod +x /tmp/mihomo
+          /tmp/mihomo -v
+
+      - name: Fetch, E2E test, and build top-4 JP/KR YAML pools
+        env:
+          MIHOMO_BIN: /tmp/mihomo
         run: python3 fetch_vpngate.py
 
       - name: Commit and push if changed
@@ -32,6 +44,6 @@ jobs:
           if git diff --cached --quiet; then
             echo "No changes to commit."
           else
-            git commit -m "chore: update JP/KR VPN Gate pools ($(date -u +'%Y-%m-%d %H:%M UTC'))"
+            git commit -m "chore: update verified top-4 JP/KR pools ($(date -u +'%Y-%m-%d %H:%M UTC'))"
             git push
           fi
