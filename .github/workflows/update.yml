@@ -22,11 +22,14 @@ jobs:
           python-version: '3.12'
 
       - name: Download Mihomo core for real OpenVPN E2E testing
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          URL=$(curl -s https://api.github.com/repos/MetaCubeX/mihomo/releases/latest \
+          URL=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+            https://api.github.com/repos/MetaCubeX/mihomo/releases/latest \
             | grep -oE 'https://[^"]+mihomo-linux-amd64-v1-[^"]+\.gz' | head -n 1)
           echo "Downloading: $URL"
-          curl -L "$URL" -o /tmp/mihomo.gz
+          curl -fsSL "$URL" -o /tmp/mihomo.gz
           gunzip -f /tmp/mihomo.gz
           chmod +x /tmp/mihomo
           /tmp/mihomo -v
