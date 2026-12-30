@@ -1,21 +1,107 @@
 {
   "repo": "jhjha/vpngate-home-pool",
   "workflow": "update.yml",
-  "updated_at": "2026-12-30 20:31 CST",
+  "updated_at": "2026-12-31 07:31 CST",
   "stability": {
     "level": "yellow",
     "title": "观察期 / 轻微波动",
-    "message": "日本槽位今日保活 4 / 换 0（平均存活 1.2 天），固定用保活槽位更稳。",
-    "jp_avg_days": 1.2,
-    "jp_max_days": 2,
-    "jp_kept": 4,
+    "message": "日本槽位今日保活 3 / 换 0（平均存活 2.3 天），固定用保活槽位更稳。",
+    "jp_avg_days": 2.3,
+    "jp_max_days": 3,
+    "jp_kept": 3,
     "jp_replaced": 0,
-    "kr_avg_days": 1.0,
-    "kr_max_days": 1,
-    "kr_kept": 3,
-    "kr_replaced": 1
+    "kr_avg_days": 0.0,
+    "kr_max_days": 0,
+    "kr_kept": 0,
+    "kr_replaced": 0
+  },
+  "policy": {
+    "schedule_cst": "每日 06:00 CST",
+    "manual_enabled": true,
+    "max_delay_ms": 3500,
+    "purity_mode": "Clean 优先 · Res 垫底 · 禁 DC/Risk/Unk"
+  },
+  "last_run": {
+    "trigger": "workflow_dispatch",
+    "updated_at": "2026-12-31 07:31 CST",
+    "kept_total": 3,
+    "replaced_total": 0,
+    "clean_total": 2,
+    "res_total": 1,
+    "changes": [
+      {
+        "country": "JP",
+        "slot": 1,
+        "action": "dropped",
+        "reason_code": "timeout",
+        "reason": "连接超时（本轮无合格候选暂空）",
+        "old_name": "JP-01-Clean-vpn975520107-9a5e",
+        "old_label": "Clean",
+        "new_name": null,
+        "new_label": null,
+        "new_delay": null
+      },
+      {
+        "country": "KR",
+        "slot": 1,
+        "action": "dropped",
+        "reason_code": "timeout",
+        "reason": "连接超时（本轮无合格候选暂空）",
+        "old_name": "KR-01-Clean-vpn707256107-bb0c",
+        "old_label": "Clean",
+        "new_name": null,
+        "new_label": null,
+        "new_delay": null
+      },
+      {
+        "country": "KR",
+        "slot": 2,
+        "action": "dropped",
+        "reason_code": "timeout",
+        "reason": "连接超时（本轮无合格候选暂空）",
+        "old_name": "KR-02-Clean-vpn109396744-b6fc",
+        "old_label": "Clean",
+        "new_name": null,
+        "new_label": null,
+        "new_delay": null
+      },
+      {
+        "country": "KR",
+        "slot": 3,
+        "action": "dropped",
+        "reason_code": "timeout",
+        "reason": "连接超时（本轮无合格候选暂空）",
+        "old_name": "KR-03-Clean-vpn385422650-3a0a",
+        "old_label": "Clean",
+        "new_name": null,
+        "new_label": null,
+        "new_delay": null
+      },
+      {
+        "country": "KR",
+        "slot": 4,
+        "action": "dropped",
+        "reason_code": "timeout",
+        "reason": "连接超时（本轮无合格候选暂空）",
+        "old_name": "KR-04-Clean-vpn737724616-7978",
+        "old_label": "Clean",
+        "new_name": null,
+        "new_label": null,
+        "new_delay": null
+      }
+    ]
   },
   "history": [
+    {
+      "date": "2026-12-31",
+      "updated_at": "2026-12-31 07:31 CST",
+      "jp_kept": 3,
+      "jp_replaced": 0,
+      "kr_kept": 0,
+      "kr_replaced": 0,
+      "jp_avg_days": 2.3,
+      "kr_avg_days": 0.0
+    },
     {
       "date": "2026-12-30",
       "updated_at": "2026-12-30 20:31 CST",
@@ -30,32 +116,19 @@
   "slots": {
     "JP": [
       {
-        "slot": 1,
-        "country": "JP",
-        "name": "JP-01-Clean-vpn975520107-9a5e",
-        "server": "101.142.68.112",
-        "port": 1929,
-        "first_seen": "2026-12-30",
-        "last_checked": "2026-12-30",
-        "consecutive_days": 1,
-        "label": "Clean",
-        "isp": "OPTAGE Inc.",
-        "status": "KEPT",
-        "delay": 1835
-      },
-      {
         "slot": 2,
         "country": "JP",
         "name": "JP-02-Clean-vpn550964176-2bd5",
         "server": "125.14.190.200",
         "port": 995,
         "first_seen": "2026-12-30",
-        "last_checked": "2026-12-30",
-        "consecutive_days": 1,
+        "last_checked": "2026-12-31",
+        "consecutive_days": 2,
         "label": "Clean",
         "isp": "JCOM Co",
         "status": "KEPT",
-        "delay": 2159
+        "delay": 3036,
+        "replace_reason": null
       },
       {
         "slot": 3,
@@ -64,12 +137,13 @@
         "server": "115.124.147.224",
         "port": 1869,
         "first_seen": "2026-12-29",
-        "last_checked": "2026-12-30",
-        "consecutive_days": 2,
+        "last_checked": "2026-12-31",
+        "consecutive_days": 3,
         "label": "Clean",
         "isp": "QTnet, Inc.",
         "status": "KEPT",
-        "delay": 1944
+        "delay": 1536,
+        "replace_reason": null
       },
       {
         "slot": 4,
@@ -78,71 +152,15 @@
         "server": "121.106.135.81",
         "port": 1659,
         "first_seen": "2026-12-30",
-        "last_checked": "2026-12-30",
-        "consecutive_days": 1,
+        "last_checked": "2026-12-31",
+        "consecutive_days": 2,
         "label": "Res",
         "isp": "DION (KDDI CORPORATION)",
         "status": "KEPT",
-        "delay": 2001
+        "delay": 1773,
+        "replace_reason": null
       }
     ],
-    "KR": [
-      {
-        "slot": 1,
-        "country": "KR",
-        "name": "KR-01-Clean-vpn707256107-bb0c",
-        "server": "220.120.82.200",
-        "port": 995,
-        "first_seen": "2026-12-30",
-        "last_checked": "2026-12-30",
-        "consecutive_days": 1,
-        "label": "Clean",
-        "isp": "Korea Telecom",
-        "status": "KEPT",
-        "delay": 2019
-      },
-      {
-        "slot": 2,
-        "country": "KR",
-        "name": "KR-02-Clean-vpn109396744-b6fc",
-        "server": "118.32.120.7",
-        "port": 995,
-        "first_seen": "2026-12-30",
-        "last_checked": "2026-12-30",
-        "consecutive_days": 1,
-        "label": "Clean",
-        "isp": "Korea Telecom",
-        "status": "NEW",
-        "delay": 1374
-      },
-      {
-        "slot": 3,
-        "country": "KR",
-        "name": "KR-03-Clean-vpn385422650-3a0a",
-        "server": "211.223.123.159",
-        "port": 1546,
-        "first_seen": "2026-12-30",
-        "last_checked": "2026-12-30",
-        "consecutive_days": 1,
-        "label": "Clean",
-        "isp": "Korea Telecom",
-        "status": "KEPT",
-        "delay": 2009
-      },
-      {
-        "slot": 4,
-        "country": "KR",
-        "name": "KR-04-Clean-vpn737724616-7978",
-        "server": "119.198.38.10",
-        "port": 1685,
-        "first_seen": "2026-12-30",
-        "last_checked": "2026-12-30",
-        "consecutive_days": 1,
-        "label": "Clean",
-        "isp": "Korea Telecom",
-        "status": "KEPT",
-        "delay": 2003
-      }
-    ]
+    "KR": []
   }
 }
