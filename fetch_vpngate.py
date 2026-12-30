@@ -32,12 +32,14 @@ API_URLS = [
 ]
 
 TEST_URL = "https://www.gstatic.com/generate_204"
-TEST_TIMEOUT_MS = 5000
-OLD_SLOT_EXTRA_RETRIES = 2
-OLD_SLOT_RETRY_TIMEOUT_MS = 8000
+TEST_TIMEOUT_MS = 4500
+MAX_ACCEPTABLE_DELAY_MS = 3500
+OLD_SLOT_EXTRA_RETRIES = 1
+OLD_SLOT_RETRY_TIMEOUT_MS = 4500
 OLD_SLOT_RETRY_WAIT_SEC = 2.0
+MAX_CLEAN_ABUSER_SCORE = 0.05
 TARGET_PER_COUNTRY = 4
-CANDIDATE_LIMIT_PER_COUNTRY = 35
+CANDIDATE_LIMIT_PER_COUNTRY = 45
 STATE_FILE = "state.json"
 
 DATACENTER_KEYWORDS = (
@@ -357,37 +359,51 @@ def real_mihomo_test(mihomo_bin: str, test_items: list) -> dict:
                 if d is not None:
                     delays[c["temp_name"]] = d
 
-        # Strict-in, lenient-out: give timed-out OLD sticky slots extra retries to avoid false drops on brief jitter
-        failed_old = [
+        # Give timed-out or slow (> MAX_ACCEPTABLE_DELAY_MS) OLD sticky slots one retry
+        # to filter brief jitter while enforcing the 3500ms health threshold.
+        retry_old = [
             c for c in test_items
-            if str(c.get("temp_name", "")).startswith("OLD-") and c["temp_name"] not in delays
+            if str(c.get("temp_name", "")).startswith("OLD-")
+            and (c["temp_name"] not in delays or delays[c["temp_name"]] > MAX_ACCEPTABLE_DELAY_MS)
         ]
         for retry_idx in range(1, OLD_SLOT_EXTRA_RETRIES + 1):
-            if not failed_old:
+            if not retry_old:
                 break
             total_attempts = 1 + OLD_SLOT_EXTRA_RETRIES
             attempt_no = 1 + retry_idx
             print(
                 f"  [Sticky Retry {retry_idx}/{OLD_SLOT_EXTRA_RETRIES}] "
-                f"Waiting {OLD_SLOT_RETRY_WAIT_SEC}s before re-testing {len(failed_old)} old slot(s) "
-                f"(timeout={OLD_SLOT_RETRY_TIMEOUT_MS}ms)..."
+                f"Waiting {OLD_SLOT_RETRY_WAIT_SEC}s before re-testing {len(retry_old)} old slot(s) "
+                f"(timeout={OLD_SLOT_RETRY_TIMEOUT_MS}ms, max_ok={MAX_ACCEPTABLE_DELAY_MS}ms)..."
             )
             time.sleep(OLD_SLOT_RETRY_WAIT_SEC)
             with ThreadPoolExecutor(max_workers=4) as ex:
                 fut_map = {
                     ex.submit(test_delay_via_mihomo, api_base, c["temp_name"], OLD_SLOT_RETRY_TIMEOUT_MS): c
-                    for c in failed_old
+                    for c in retry_old
                 }
                 for fut in as_completed(fut_map):
                     c = fut_map[fut]
+                    tname = c["temp_name"]
                     d = fut.result()
                     if d is not None:
-                        delays[c["temp_name"]] = d
-                        print(
-                            f"  [RETRY-RESCUED] {c['temp_name']} recovered on attempt "
-                            f"{attempt_no}/{total_attempts} (delay={d}ms)"
-                        )
-            failed_old = [c for c in failed_old if c["temp_name"] not in delays]
+                        prev_d = delays.get(tname)
+                        best_d = d if prev_d is None else min(prev_d, d)
+                        delays[tname] = best_d
+                        if best_d <= MAX_ACCEPTABLE_DELAY_MS:
+                            print(
+                                f"  [RETRY-RESCUED] {tname} recovered on attempt "
+                                f"{attempt_no}/{total_attempts} (delay={best_d}ms)"
+                            )
+                        else:
+                            print(
+                                f"  [RETRY-SLOW] {tname} still slow on attempt "
+                                f"{attempt_no}/{total_attempts} (delay={best_d}ms > {MAX_ACCEPTABLE_DELAY_MS}ms)"
+                            )
+            retry_old = [
+                c for c in retry_old
+                if c["temp_name"] not in delays or delays[c["temp_name"]] > MAX_ACCEPTABLE_DELAY_MS
+            ]
     finally:
         proc.terminate()
         try:
@@ -450,11 +466,21 @@ def check_ipapi_is(ip: str):
     return None
 
 
-def enrich_purity(passed_items: list) -> dict:
+def enrich_purity(passed_items: list, priority_ips: set | None = None, delays: dict | None = None) -> tuple[dict, bool]:
     purity_map = {}
+    priority_set = priority_ips or set()
+    ip_best_delay = {}
+    for n in passed_items:
+        ip = n["server"]
+        d = (delays or {}).get(n.get("temp_name"))
+        if d is not None:
+            if ip not in ip_best_delay or d < ip_best_delay[ip]:
+                ip_best_delay[ip] = d
+
     unique_ips = sorted({n["server"] for n in passed_items})
     print(f"Checking IP purity via ip-api.com batch for {len(unique_ips)} working nodes...")
     ipapi_batch = batch_check_ip_api(unique_ips)
+    purity_service_ok = len(ipapi_batch) > 0
     print(f"  ip-api.com returned purity data for {len(ipapi_batch)}/{len(unique_ips)} IPs")
 
     for ip in unique_ips:
@@ -495,8 +521,14 @@ def enrich_purity(passed_items: list) -> dict:
             "summary": f"tier={tier} {label} isp='{isp}'",
         }
 
-    # Optional secondary enrichment via ipapi.is for top clean candidates
-    clean_ips = [ip for ip, p in purity_map.items() if p["tier"] <= 1][:10]
+    # Secondary enrichment via ipapi.is: ALWAYS cover all existing slot IPs first,
+    # then top fastest fresh tier<=1 candidates (up to 14 fresh IPs).
+    old_clean_ips = [ip for ip in unique_ips if ip in priority_set and purity_map[ip]["tier"] <= 1]
+    fresh_clean_ips = sorted(
+        [ip for ip in unique_ips if ip not in priority_set and purity_map[ip]["tier"] <= 1],
+        key=lambda ip: (purity_map[ip]["tier"], ip_best_delay.get(ip, 99999)),
+    )[:14]
+    clean_ips = old_clean_ips + fresh_clean_ips
     enriched = 0
     for ip in clean_ips:
         d2 = check_ipapi_is(ip)
@@ -513,15 +545,15 @@ def enrich_purity(passed_items: list) -> dict:
         if d2.get("is_datacenter"):
             purity_map[ip]["tier"] = 3
             purity_map[ip]["label"] = "DC"
-        elif d2.get("is_abuser") or d2.get("is_tor"):
+        elif d2.get("is_abuser") or d2.get("is_tor") or purity_map[ip]["risk_score"] >= MAX_CLEAN_ABUSER_SCORE:
             purity_map[ip]["tier"] = 3
             purity_map[ip]["label"] = "Risk"
         purity_map[ip]["summary"] += f" score={purity_map[ip]['risk_score']:.4f}"
         time.sleep(0.25)
 
     if enriched:
-        print(f"  ipapi.is secondary check enriched {enriched} IPs")
-    return purity_map
+        print(f"  ipapi.is secondary check enriched {enriched} IPs ({len(old_clean_ips)} existing + up to {len(fresh_clean_ips)} fresh)")
+    return purity_map, purity_service_ok
 
 
 def update_country_slots(
@@ -531,79 +563,68 @@ def update_country_slots(
     delays: dict,
     purity_map: dict,
     limit: int,
-) -> list:
+    purity_service_ok: bool = True,
+) -> tuple[list, list]:
     today = today_cst_str()
     prev_by_slot = {int(n.get("slot", i + 1)): n for i, n in enumerate(prev_slots[:limit])}
 
-    # Prepare ranked fresh working candidates
-    fresh_passed = []
+    # Prepare ranked fresh qualified candidates (delay <= MAX_ACCEPTABLE_DELAY_MS).
+    # Split into Clean (tier 0) and Res fallback (tier 1); NEVER accept Unk/DC/Risk.
+    fresh_clean = []
+    fresh_res = []
     for c in fresh_candidates:
         d = delays.get(c["temp_name"])
-        if d is not None:
-            p = purity_map.get(c["server"], {"tier": 2, "risk_score": 0.5, "label": "Unk", "isp": "Unknown"})
-            fresh_passed.append({**c, "delay": d, "purity": p})
-    fresh_passed.sort(key=lambda x: (x["purity"]["tier"], round(x["purity"]["risk_score"], 4), x["delay"]))
+        if d is None or d > MAX_ACCEPTABLE_DELAY_MS:
+            continue
+        p = purity_map.get(c["server"])
+        if not p:
+            continue
+        item = {**c, "delay": d, "purity": p}
+        if p["tier"] == 0:
+            fresh_clean.append(item)
+        elif p["tier"] == 1:
+            fresh_res.append(item)
+
+    fresh_clean.sort(key=lambda x: (round(x["purity"]["risk_score"], 4), x["delay"]))
+    fresh_res.sort(key=lambda x: (round(x["purity"]["risk_score"], 4), x["delay"]))
 
     final_slots = [None] * limit
     used_ips = set()
+    old_res_slots = {}   # slot_idx -> (old, delay, purity)
+    dropped_info = {}    # slot_idx -> {old_name, old_label, reason_code, reason}
+    changes = []
 
-    # Pass 1: Keep every healthy & clean existing slot in its EXACT slot and EXACT name
-    for slot_idx in range(1, limit + 1):
-        old = prev_by_slot.get(slot_idx)
-        if not old:
-            continue
-        tname = old["temp_name"]
-        d = delays.get(tname)
-        p = purity_map.get(old["server"])
-        if d is not None and p is not None and p["tier"] <= 2:
-            days = int(old.get("consecutive_days", 1))
-            if old.get("last_checked") != today:
-                days += 1
-            kept_label = p["label"]
-            kept_isp = p["isp"]
-            if kept_label == "Unk" and old.get("label") in ("Clean", "Res"):
-                kept_label = old["label"]
-                kept_isp = old.get("isp") or kept_isp
-            kept = {
-                "slot": slot_idx,
-                "country": country,
-                "name": old["name"],  # Exact original name preserved!
-                "server": old["server"],
-                "port": old["port"],
-                "cipher": old["cipher"],
-                "auth": old["auth"],
-                "ca": old["ca"],
-                "cert": old["cert"],
-                "key": old["key"],
-                "hostname": old.get("hostname", old["name"]),
-                "short_hash": old.get("short_hash", ""),
-                "first_seen": old.get("first_seen", today),
-                "last_checked": today,
-                "consecutive_days": days,
-                "label": kept_label,
-                "isp": kept_isp,
-                "delay": d,
-                "status": "KEPT",
-            }
-            final_slots[slot_idx - 1] = kept
-            used_ips.add(old["server"])
-            print(f"  [KEPT   #{slot_idx}] {kept['name']} ({kept['server']}:{kept['port']}) day={days} delay={d}ms | {p['summary']}")
-        else:
-            reason = "timeout" if d is None else f"dirty({p['label']})"
-            print(f"  [DROP   #{slot_idx}] {old['name']} ({old['server']}:{old['port']}) reason={reason}")
+    def build_kept_slot(slot_idx: int, old: dict, d: int, label: str, isp: str) -> dict:
+        days = int(old.get("consecutive_days", 1))
+        if old.get("last_checked") != today:
+            days += 1
+        return {
+            "slot": slot_idx,
+            "country": country,
+            "name": old["name"],  # Exact original name preserved!
+            "server": old["server"],
+            "port": old["port"],
+            "cipher": old["cipher"],
+            "auth": old["auth"],
+            "ca": old["ca"],
+            "cert": old["cert"],
+            "key": old["key"],
+            "hostname": old.get("hostname", old["name"]),
+            "short_hash": old.get("short_hash", ""),
+            "first_seen": old.get("first_seen", today),
+            "last_checked": today,
+            "consecutive_days": days,
+            "label": label,
+            "isp": isp,
+            "delay": d,
+            "status": "KEPT",
+            "replace_reason": None,
+        }
 
-    # Pass 2: Fill empty slots with cleanest available fresh nodes
-    fresh_iter = [c for c in fresh_passed if c["server"] not in used_ips]
-    for slot_idx in range(1, limit + 1):
-        if final_slots[slot_idx - 1] is not None:
-            continue
-        if not fresh_iter:
-            break
-        n = fresh_iter.pop(0)
-        used_ips.add(n["server"])
+    def build_new_slot(slot_idx: int, n: dict, replace_reason: str | None) -> dict:
         p = n["purity"]
         name = f"{country}-{slot_idx:02d}-{p['label']}-{n['hostname']}-{n['short_hash']}"
-        filled = {
+        return {
             "slot": slot_idx,
             "country": country,
             "name": name,
@@ -623,11 +644,186 @@ def update_country_slots(
             "isp": p["isp"],
             "delay": n["delay"],
             "status": "NEW",
+            "replace_reason": replace_reason,
         }
-        final_slots[slot_idx - 1] = filled
-        print(f"  [FILLED #{slot_idx}] {filled['name']} ({filled['server']}:{filled['port']}) day=1 delay={n['delay']}ms | {p['summary']}")
 
-    return [s for s in final_slots if s is not None]
+    # Pass 1: Evaluate existing slots against delay (<= 3500ms) and purity (Clean strict; Res upgradeable)
+    for slot_idx in range(1, limit + 1):
+        old = prev_by_slot.get(slot_idx)
+        if not old:
+            continue
+        tname = old["temp_name"]
+        d = delays.get(tname)
+        p = purity_map.get(old["server"])
+
+        if d is None:
+            dropped_info[slot_idx] = {
+                "old_name": old["name"],
+                "old_label": old.get("label"),
+                "reason_code": "timeout",
+                "reason": "连接超时",
+            }
+            print(f"  [DROP   #{slot_idx}] {old['name']} ({old['server']}:{old['port']}) reason=timeout")
+            continue
+
+        if d > MAX_ACCEPTABLE_DELAY_MS:
+            dropped_info[slot_idx] = {
+                "old_name": old["name"],
+                "old_label": old.get("label"),
+                "reason_code": "slow",
+                "reason": f"延迟超标 ({d}ms > {MAX_ACCEPTABLE_DELAY_MS}ms)",
+            }
+            print(f"  [DROP   #{slot_idx}] {old['name']} ({old['server']}:{old['port']}) reason=slow({d}ms)")
+            continue
+
+        # Handle total ip-api.com outage gracefully without wiping healthy known slots
+        eff_tier = p["tier"] if p is not None else 2
+        eff_label = p["label"] if p is not None else "Unk"
+        eff_isp = p["isp"] if p is not None else (old.get("isp") or "Unknown")
+        if not purity_service_ok and eff_label == "Unk" and old.get("label") in ("Clean", "Res"):
+            eff_label = old["label"]
+            eff_tier = 0 if eff_label == "Clean" else 1
+            eff_isp = old.get("isp") or eff_isp
+
+        if eff_tier >= 2:
+            dropped_info[slot_idx] = {
+                "old_name": old["name"],
+                "old_label": old.get("label"),
+                "reason_code": "impure",
+                "reason": f"不纯净 ({eff_label})",
+            }
+            print(f"  [DROP   #{slot_idx}] {old['name']} ({old['server']}:{old['port']}) reason=impure({eff_label})")
+            continue
+
+        if eff_tier == 0:
+            kept = build_kept_slot(slot_idx, old, d, eff_label, eff_isp)
+            final_slots[slot_idx - 1] = kept
+            used_ips.add(old["server"])
+            print(
+                f"  [KEPT   #{slot_idx}] {kept['name']} ({kept['server']}:{kept['port']}) "
+                f"day={kept['consecutive_days']} delay={d}ms | {p['summary'] if p else eff_label}"
+            )
+        else:
+            # eff_tier == 1 (Res): upgrade to Clean if a fresh Clean is available; otherwise keep as fallback.
+            old_res_slots[slot_idx] = (old, d, eff_label, eff_isp, p["summary"] if p else eff_label)
+
+    def pop_candidate(pool: list):
+        while pool:
+            cand = pool.pop(0)
+            if cand["server"] not in used_ips:
+                return cand
+        return None
+
+    # Pass 2: Fill empty (dropped or new) slots with fresh Clean nodes first
+    for slot_idx in range(1, limit + 1):
+        if final_slots[slot_idx - 1] is not None or slot_idx in old_res_slots:
+            continue
+        n = pop_candidate(fresh_clean)
+        if not n:
+            continue
+        used_ips.add(n["server"])
+        drop = dropped_info.get(slot_idx)
+        replace_reason = f"原槽位{drop['reason']}，已补新 Clean" if drop else "新补位 Clean"
+        filled = build_new_slot(slot_idx, n, replace_reason)
+        final_slots[slot_idx - 1] = filled
+        changes.append({
+            "country": country,
+            "slot": slot_idx,
+            "action": "replaced" if drop else "filled",
+            "reason_code": drop["reason_code"] if drop else "empty",
+            "reason": drop["reason"] if drop else "空槽补位",
+            "old_name": drop["old_name"] if drop else None,
+            "old_label": drop["old_label"] if drop else None,
+            "new_name": filled["name"],
+            "new_label": filled["label"],
+            "new_delay": filled["delay"],
+        })
+        print(
+            f"  [FILLED #{slot_idx}] {filled['name']} ({filled['server']}:{filled['port']}) "
+            f"day=1 delay={filled['delay']}ms | {n['purity']['summary']}"
+        )
+
+    # Pass 3: Upgrade any existing Res slot to a remaining fresh Clean; otherwise keep the existing Res
+    for slot_idx in sorted(old_res_slots.keys()):
+        old, d, eff_label, eff_isp, summary = old_res_slots[slot_idx]
+        n = pop_candidate(fresh_clean)
+        if n:
+            used_ips.add(n["server"])
+            replace_reason = "原槽位为 Res，已升级为 Clean"
+            upgraded = build_new_slot(slot_idx, n, replace_reason)
+            final_slots[slot_idx - 1] = upgraded
+            changes.append({
+                "country": country,
+                "slot": slot_idx,
+                "action": "upgraded",
+                "reason_code": "res_upgrade",
+                "reason": "原槽位非 Clean (Res)，已升级新 Clean",
+                "old_name": old["name"],
+                "old_label": eff_label,
+                "new_name": upgraded["name"],
+                "new_label": upgraded["label"],
+                "new_delay": upgraded["delay"],
+            })
+            print(
+                f"  [UPGRADE #{slot_idx}] {old['name']} (Res) -> {upgraded['name']} "
+                f"delay={upgraded['delay']}ms | {n['purity']['summary']}"
+            )
+        else:
+            kept = build_kept_slot(slot_idx, old, d, eff_label, eff_isp)
+            final_slots[slot_idx - 1] = kept
+            used_ips.add(old["server"])
+            print(
+                f"  [KEPT-RES #{slot_idx}] {kept['name']} ({kept['server']}:{kept['port']}) "
+                f"day={kept['consecutive_days']} delay={d}ms (no fresh Clean left) | {summary}"
+            )
+
+    # Pass 4: Fill any remaining empty slots with Res fallback (NEVER DC/Risk/Unk)
+    for slot_idx in range(1, limit + 1):
+        if final_slots[slot_idx - 1] is not None:
+            continue
+        drop = dropped_info.get(slot_idx)
+        n = pop_candidate(fresh_res)
+        if n:
+            used_ips.add(n["server"])
+            replace_reason = (
+                f"原槽位{drop['reason']}，暂无更多 Clean 已用 Res 垫底"
+                if drop
+                else "暂无更多 Clean，暂用 Res 垫底"
+            )
+            filled = build_new_slot(slot_idx, n, replace_reason)
+            final_slots[slot_idx - 1] = filled
+            changes.append({
+                "country": country,
+                "slot": slot_idx,
+                "action": "replaced" if drop else "filled",
+                "reason_code": drop["reason_code"] if drop else "empty",
+                "reason": (drop["reason"] + "（Res 垫底）") if drop else "空槽补位（Res 垫底）",
+                "old_name": drop["old_name"] if drop else None,
+                "old_label": drop["old_label"] if drop else None,
+                "new_name": filled["name"],
+                "new_label": filled["label"],
+                "new_delay": filled["delay"],
+            })
+            print(
+                f"  [FALLBACK-RES #{slot_idx}] {filled['name']} ({filled['server']}:{filled['port']}) "
+                f"day=1 delay={filled['delay']}ms | {n['purity']['summary']}"
+            )
+        elif drop:
+            changes.append({
+                "country": country,
+                "slot": slot_idx,
+                "action": "dropped",
+                "reason_code": drop["reason_code"],
+                "reason": f"{drop['reason']}（本轮无合格候选暂空）",
+                "old_name": drop["old_name"],
+                "old_label": drop["old_label"],
+                "new_name": None,
+                "new_label": None,
+                "new_delay": None,
+            })
+            print(f"  [EMPTY  #{slot_idx}] No qualified Clean/Res candidate available to replace {drop['old_name']}")
+
+    return [s for s in final_slots if s is not None], changes
 
 
 def dump_provider_yaml(nodes: list, title: str) -> str:
@@ -658,9 +854,9 @@ def render_readme(jp_slots: list, kr_slots: list) -> str:
 
     return f"""# vpngate-home-pool
 
-每天北京时间 **06:00** 通过 GitHub Actions 自动巡检：
-1. **粘性保活（Sticky）**：优先复测昨天的旧节点，只要依然通过 Mihomo 真测且未变脏（非机房/非高风险），**原槽位、原名字完全不变**，尽量连续多天不换 IP。
-2. **只补死位**：只有超时挂掉或变脏的槽位，才会用当天最干净（`Clean` 优先）且最快的新节点顶上。
+每天北京时间 **06:00** 自动巡检，同时支持随时通过 Space 按钮或 GitHub Actions 手动触发：
+1. **严格纯净保活**：优先复测旧槽位，通过 Mihomo 实测（云端延迟 `<= 3500 ms`，超标给 1 次重试防抖）且仍为 `Clean` 时**原槽位、原名字不变**；
+2. **自动淘汰与补新**：超时、延迟 `> 3500 ms` 或判定为 `DC / Risk / Unk` 的旧槽位立刻淘汰；`Res` 槽位只要测到新的 `Clean` 节点立即升级替换；若本轮合格 `Clean` 不够 4 个，仅允许用 `Res` 垫底，绝不塞入 `DC / Risk / Unk`。
 3. **隐私隔离**：仓库仅含公开 VPN Gate 免费节点，绝不含任何个人机场信息。
 
 > 最近巡检时间：**{now_cst_str()}**
@@ -721,10 +917,18 @@ def main():
         print("Error: 0 nodes passed real E2E test; keeping previous YAML files.", file=sys.stderr)
         sys.exit(1)
 
-    purity_map = enrich_purity(passed_all)
+    purity_map, purity_service_ok = enrich_purity(
+        passed_all,
+        priority_ips=exclude_jp | exclude_kr,
+        delays=delays,
+    )
 
-    jp_slots = update_country_slots("JP", prev_jp, fresh_jp, delays, purity_map, TARGET_PER_COUNTRY)
-    kr_slots = update_country_slots("KR", prev_kr, fresh_kr, delays, purity_map, TARGET_PER_COUNTRY)
+    jp_slots, jp_changes = update_country_slots(
+        "JP", prev_jp, fresh_jp, delays, purity_map, TARGET_PER_COUNTRY, purity_service_ok
+    )
+    kr_slots, kr_changes = update_country_slots(
+        "KR", prev_kr, fresh_kr, delays, purity_map, TARGET_PER_COUNTRY, purity_service_ok
+    )
 
     print(f"Final sticky slots: JP={len(jp_slots)}/{TARGET_PER_COUNTRY}, KR={len(kr_slots)}/{TARGET_PER_COUNTRY}")
 
@@ -813,13 +1017,36 @@ def main():
         keep_keys = (
             "slot", "country", "name", "server", "port",
             "first_seen", "last_checked", "consecutive_days",
-            "label", "isp", "status", "delay",
+            "label", "isp", "status", "delay", "replace_reason",
         )
         return [{k: s.get(k) for k in keep_keys} for s in slots]
+
+    all_slots = jp_slots + kr_slots
+    all_changes = jp_changes + kr_changes
+    clean_total = sum(1 for s in all_slots if s.get("label") == "Clean")
+    res_total = sum(1 for s in all_slots if s.get("label") == "Res")
+    trigger_event = os.environ.get("GITHUB_EVENT_NAME") or "manual"
+    policy = {
+        "schedule_cst": "每日 06:00 CST",
+        "manual_enabled": True,
+        "max_delay_ms": MAX_ACCEPTABLE_DELAY_MS,
+        "purity_mode": "Clean 优先 · Res 垫底 · 禁 DC/Risk/Unk",
+    }
+    last_run = {
+        "trigger": trigger_event,
+        "updated_at": updated_at,
+        "kept_total": jp_kept + kr_kept,
+        "replaced_total": jp_rep + kr_rep,
+        "clean_total": clean_total,
+        "res_total": res_total,
+        "changes": all_changes,
+    }
 
     new_state = {
         "updated_at": updated_at,
         "stability": stability,
+        "policy": policy,
+        "last_run": last_run,
         "history": history,
         "slots": {
             "JP": clean_state_list(jp_slots),
@@ -835,6 +1062,8 @@ def main():
         "workflow": "update.yml",
         "updated_at": updated_at,
         "stability": stability,
+        "policy": policy,
+        "last_run": last_run,
         "history": history[:7],
         "slots": {
             "JP": clean_dashboard_list(jp_slots),
