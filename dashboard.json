@@ -1,7 +1,7 @@
 {
   "repo": "jhjha/vpngate-home-pool",
   "workflow": "update.yml",
-  "updated_at": "2026-12-30 20:26 CST",
+  "updated_at": "2026-12-30 20:31 CST",
   "stability": {
     "level": "yellow",
     "title": "观察期 / 轻微波动",
@@ -12,17 +12,17 @@
     "jp_replaced": 0,
     "kr_avg_days": 1.0,
     "kr_max_days": 1,
-    "kr_kept": 4,
-    "kr_replaced": 0
+    "kr_kept": 3,
+    "kr_replaced": 1
   },
   "history": [
     {
       "date": "2026-12-30",
-      "updated_at": "2026-12-30 20:26 CST",
+      "updated_at": "2026-12-30 20:31 CST",
       "jp_kept": 4,
       "jp_replaced": 0,
-      "kr_kept": 4,
-      "kr_replaced": 0,
+      "kr_kept": 3,
+      "kr_replaced": 1,
       "jp_avg_days": 1.2,
       "kr_avg_days": 1.0
     }
@@ -41,7 +41,7 @@
         "label": "Clean",
         "isp": "OPTAGE Inc.",
         "status": "KEPT",
-        "delay": 1163
+        "delay": 1835
       },
       {
         "slot": 2,
@@ -55,7 +55,7 @@
         "label": "Clean",
         "isp": "JCOM Co",
         "status": "KEPT",
-        "delay": 1790
+        "delay": 2159
       },
       {
         "slot": 3,
@@ -69,7 +69,7 @@
         "label": "Clean",
         "isp": "QTnet, Inc.",
         "status": "KEPT",
-        "delay": 1545
+        "delay": 1944
       },
       {
         "slot": 4,
@@ -83,7 +83,7 @@
         "label": "Res",
         "isp": "DION (KDDI CORPORATION)",
         "status": "KEPT",
-        "delay": 1111
+        "delay": 2001
       }
     ],
     "KR": [
@@ -99,21 +99,21 @@
         "label": "Clean",
         "isp": "Korea Telecom",
         "status": "KEPT",
-        "delay": 1192
+        "delay": 2019
       },
       {
         "slot": 2,
         "country": "KR",
-        "name": "KR-02-Unk-vpn313325973-7ebd",
-        "server": "119.195.5.247",
+        "name": "KR-02-Clean-vpn109396744-b6fc",
+        "server": "118.32.120.7",
         "port": 995,
         "first_seen": "2026-12-30",
         "last_checked": "2026-12-30",
         "consecutive_days": 1,
-        "label": "Res",
+        "label": "Clean",
         "isp": "Korea Telecom",
-        "status": "KEPT",
-        "delay": 1186
+        "status": "NEW",
+        "delay": 1374
       },
       {
         "slot": 3,
@@ -127,7 +127,7 @@
         "label": "Clean",
         "isp": "Korea Telecom",
         "status": "KEPT",
-        "delay": 1191
+        "delay": 2009
       },
       {
         "slot": 4,
@@ -141,7 +141,7 @@
         "label": "Clean",
         "isp": "Korea Telecom",
         "status": "KEPT",
-        "delay": 1195
+        "delay": 2003
       }
     ]
   }
