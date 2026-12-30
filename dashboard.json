@@ -1,7 +1,7 @@
 {
   "repo": "jhjha/vpngate-home-pool",
   "workflow": "update.yml",
-  "updated_at": "2026-12-30 20:23 CST",
+  "updated_at": "2026-12-30 20:26 CST",
   "stability": {
     "level": "yellow",
     "title": "观察期 / 轻微波动",
@@ -18,7 +18,7 @@
   "history": [
     {
       "date": "2026-12-30",
-      "updated_at": "2026-12-30 20:23 CST",
+      "updated_at": "2026-12-30 20:26 CST",
       "jp_kept": 4,
       "jp_replaced": 0,
       "kr_kept": 4,
@@ -41,7 +41,7 @@
         "label": "Clean",
         "isp": "OPTAGE Inc.",
         "status": "KEPT",
-        "delay": 1409
+        "delay": 1163
       },
       {
         "slot": 2,
@@ -55,7 +55,7 @@
         "label": "Clean",
         "isp": "JCOM Co",
         "status": "KEPT",
-        "delay": 2006
+        "delay": 1790
       },
       {
         "slot": 3,
@@ -69,7 +69,7 @@
         "label": "Clean",
         "isp": "QTnet, Inc.",
         "status": "KEPT",
-        "delay": 1950
+        "delay": 1545
       },
       {
         "slot": 4,
@@ -83,7 +83,7 @@
         "label": "Res",
         "isp": "DION (KDDI CORPORATION)",
         "status": "KEPT",
-        "delay": 2039
+        "delay": 1111
       }
     ],
     "KR": [
@@ -99,7 +99,7 @@
         "label": "Clean",
         "isp": "Korea Telecom",
         "status": "KEPT",
-        "delay": 1814
+        "delay": 1192
       },
       {
         "slot": 2,
@@ -113,7 +113,7 @@
         "label": "Res",
         "isp": "Korea Telecom",
         "status": "KEPT",
-        "delay": 1859
+        "delay": 1186
       },
       {
         "slot": 3,
@@ -127,7 +127,7 @@
         "label": "Clean",
         "isp": "Korea Telecom",
         "status": "KEPT",
-        "delay": 1660
+        "delay": 1191
       },
       {
         "slot": 4,
@@ -141,7 +141,7 @@
         "label": "Clean",
         "isp": "Korea Telecom",
         "status": "KEPT",
-        "delay": 1868
+        "delay": 1195
       }
     ]
   }
