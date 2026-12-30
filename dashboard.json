@@ -1,30 +1,30 @@
 {
   "repo": "jhjha/vpngate-home-pool",
   "workflow": "update.yml",
-  "updated_at": "2026-12-30 02:15 CST",
+  "updated_at": "2026-12-30 10:27 CST",
   "stability": {
-    "level": "yellow",
-    "title": "观察期 / 轻微波动",
-    "message": "日本槽位今日保活 3 / 换 1（平均存活 1.8 天），固定用保活槽位更稳。",
-    "jp_avg_days": 1.8,
+    "level": "red",
+    "title": "波动偏高",
+    "message": "今日日本槽位更换了 3 个（平均存活 1.2 天），建议小号专道先切「前置」观察。",
+    "jp_avg_days": 1.2,
     "jp_max_days": 2,
-    "jp_kept": 3,
-    "jp_replaced": 1,
-    "kr_avg_days": 1.2,
-    "kr_max_days": 2,
+    "jp_kept": 1,
+    "jp_replaced": 3,
+    "kr_avg_days": 1.0,
+    "kr_max_days": 1,
     "kr_kept": 1,
     "kr_replaced": 3
   },
   "history": [
     {
       "date": "2026-12-30",
-      "updated_at": "2026-12-30 02:15 CST",
-      "jp_kept": 3,
-      "jp_replaced": 1,
+      "updated_at": "2026-12-30 10:27 CST",
+      "jp_kept": 1,
+      "jp_replaced": 3,
       "kr_kept": 1,
       "kr_replaced": 3,
-      "jp_avg_days": 1.8,
-      "kr_avg_days": 1.2
+      "jp_avg_days": 1.2,
+      "kr_avg_days": 1.0
     }
   ],
   "slots": {
@@ -32,30 +32,30 @@
       {
         "slot": 1,
         "country": "JP",
-        "name": "JP-01-Unk-vpn711677985-20af",
-        "server": "60.126.0.2",
-        "port": 1730,
+        "name": "JP-01-Clean-vpn975520107-9a5e",
+        "server": "101.142.68.112",
+        "port": 1929,
         "first_seen": "2026-12-30",
         "last_checked": "2026-12-30",
         "consecutive_days": 1,
-        "label": "Unk",
-        "isp": "Unknown",
+        "label": "Clean",
+        "isp": "OPTAGE Inc.",
         "status": "NEW",
-        "delay": 1096
+        "delay": 1248
       },
       {
         "slot": 2,
         "country": "JP",
-        "name": "JP-02-Clean-vpn166502723-ae4c",
-        "server": "60.99.134.36",
-        "port": 1403,
-        "first_seen": "2026-12-29",
+        "name": "JP-02-Clean-vpn550964176-2bd5",
+        "server": "125.14.190.200",
+        "port": 995,
+        "first_seen": "2026-12-30",
         "last_checked": "2026-12-30",
-        "consecutive_days": 2,
-        "label": "Unk",
-        "isp": "Unknown",
-        "status": "KEPT",
-        "delay": 1153
+        "consecutive_days": 1,
+        "label": "Clean",
+        "isp": "JCOM Co",
+        "status": "NEW",
+        "delay": 4289
       },
       {
         "slot": 3,
@@ -66,40 +66,40 @@
         "first_seen": "2026-12-29",
         "last_checked": "2026-12-30",
         "consecutive_days": 2,
-        "label": "Unk",
-        "isp": "Unknown",
+        "label": "Clean",
+        "isp": "QTnet, Inc.",
         "status": "KEPT",
-        "delay": 1460
+        "delay": 2030
       },
       {
         "slot": 4,
         "country": "JP",
-        "name": "JP-04-Res-vpn500578298-ed01",
-        "server": "118.156.130.103",
-        "port": 1538,
-        "first_seen": "2026-12-29",
+        "name": "JP-04-Res-vpn466639974-d898",
+        "server": "121.106.135.81",
+        "port": 1659,
+        "first_seen": "2026-12-30",
         "last_checked": "2026-12-30",
-        "consecutive_days": 2,
-        "label": "Unk",
-        "isp": "Unknown",
-        "status": "KEPT",
-        "delay": 1155
+        "consecutive_days": 1,
+        "label": "Res",
+        "isp": "DION (KDDI CORPORATION)",
+        "status": "NEW",
+        "delay": 1282
       }
     ],
     "KR": [
       {
         "slot": 1,
         "country": "KR",
-        "name": "KR-01-Unk-vpn885473720-fce2",
-        "server": "117.123.68.21",
+        "name": "KR-01-Clean-vpn707256107-bb0c",
+        "server": "220.120.82.200",
         "port": 995,
         "first_seen": "2026-12-30",
         "last_checked": "2026-12-30",
         "consecutive_days": 1,
-        "label": "Unk",
-        "isp": "Unknown",
+        "label": "Clean",
+        "isp": "Korea Telecom",
         "status": "NEW",
-        "delay": 1108
+        "delay": 1428
       },
       {
         "slot": 2,
@@ -110,38 +110,38 @@
         "first_seen": "2026-12-30",
         "last_checked": "2026-12-30",
         "consecutive_days": 1,
-        "label": "Unk",
-        "isp": "Unknown",
-        "status": "NEW",
-        "delay": 1132
+        "label": "Res",
+        "isp": "Korea Telecom",
+        "status": "KEPT",
+        "delay": 1609
       },
       {
         "slot": 3,
         "country": "KR",
-        "name": "KR-03-Unk-vpn439257550-d81f",
-        "server": "210.105.176.238",
-        "port": 1709,
+        "name": "KR-03-Clean-vpn385422650-3a0a",
+        "server": "211.223.123.159",
+        "port": 1546,
         "first_seen": "2026-12-30",
         "last_checked": "2026-12-30",
         "consecutive_days": 1,
-        "label": "Unk",
-        "isp": "Unknown",
+        "label": "Clean",
+        "isp": "Korea Telecom",
         "status": "NEW",
-        "delay": 1135
+        "delay": 1452
       },
       {
         "slot": 4,
         "country": "KR",
-        "name": "KR-04-Clean-vpn806960008-9bea",
-        "server": "222.120.111.171",
-        "port": 995,
-        "first_seen": "2026-12-29",
+        "name": "KR-04-Clean-vpn737724616-7978",
+        "server": "119.198.38.10",
+        "port": 1685,
+        "first_seen": "2026-12-30",
         "last_checked": "2026-12-30",
-        "consecutive_days": 2,
-        "label": "Unk",
-        "isp": "Unknown",
-        "status": "KEPT",
-        "delay": 1263
+        "consecutive_days": 1,
+        "label": "Clean",
+        "isp": "Korea Telecom",
+        "status": "NEW",
+        "delay": 1504
       }
     ]
   }
