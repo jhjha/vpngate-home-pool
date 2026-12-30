@@ -1,28 +1,28 @@
 {
   "repo": "jhjha/vpngate-home-pool",
   "workflow": "update.yml",
-  "updated_at": "2026-12-30 10:27 CST",
+  "updated_at": "2026-12-30 20:23 CST",
   "stability": {
-    "level": "red",
-    "title": "波动偏高",
-    "message": "今日日本槽位更换了 3 个（平均存活 1.2 天），建议小号专道先切「前置」观察。",
+    "level": "yellow",
+    "title": "观察期 / 轻微波动",
+    "message": "日本槽位今日保活 4 / 换 0（平均存活 1.2 天），固定用保活槽位更稳。",
     "jp_avg_days": 1.2,
     "jp_max_days": 2,
-    "jp_kept": 1,
-    "jp_replaced": 3,
+    "jp_kept": 4,
+    "jp_replaced": 0,
     "kr_avg_days": 1.0,
     "kr_max_days": 1,
-    "kr_kept": 1,
-    "kr_replaced": 3
+    "kr_kept": 4,
+    "kr_replaced": 0
   },
   "history": [
     {
       "date": "2026-12-30",
-      "updated_at": "2026-12-30 10:27 CST",
-      "jp_kept": 1,
-      "jp_replaced": 3,
-      "kr_kept": 1,
-      "kr_replaced": 3,
+      "updated_at": "2026-12-30 20:23 CST",
+      "jp_kept": 4,
+      "jp_replaced": 0,
+      "kr_kept": 4,
+      "kr_replaced": 0,
       "jp_avg_days": 1.2,
       "kr_avg_days": 1.0
     }
@@ -40,8 +40,8 @@
         "consecutive_days": 1,
         "label": "Clean",
         "isp": "OPTAGE Inc.",
-        "status": "NEW",
-        "delay": 1248
+        "status": "KEPT",
+        "delay": 1409
       },
       {
         "slot": 2,
@@ -54,8 +54,8 @@
         "consecutive_days": 1,
         "label": "Clean",
         "isp": "JCOM Co",
-        "status": "NEW",
-        "delay": 4289
+        "status": "KEPT",
+        "delay": 2006
       },
       {
         "slot": 3,
@@ -69,7 +69,7 @@
         "label": "Clean",
         "isp": "QTnet, Inc.",
         "status": "KEPT",
-        "delay": 2030
+        "delay": 1950
       },
       {
         "slot": 4,
@@ -82,8 +82,8 @@
         "consecutive_days": 1,
         "label": "Res",
         "isp": "DION (KDDI CORPORATION)",
-        "status": "NEW",
-        "delay": 1282
+        "status": "KEPT",
+        "delay": 2039
       }
     ],
     "KR": [
@@ -98,8 +98,8 @@
         "consecutive_days": 1,
         "label": "Clean",
         "isp": "Korea Telecom",
-        "status": "NEW",
-        "delay": 1428
+        "status": "KEPT",
+        "delay": 1814
       },
       {
         "slot": 2,
@@ -113,7 +113,7 @@
         "label": "Res",
         "isp": "Korea Telecom",
         "status": "KEPT",
-        "delay": 1609
+        "delay": 1859
       },
       {
         "slot": 3,
@@ -126,8 +126,8 @@
         "consecutive_days": 1,
         "label": "Clean",
         "isp": "Korea Telecom",
-        "status": "NEW",
-        "delay": 1452
+        "status": "KEPT",
+        "delay": 1660
       },
       {
         "slot": 4,
@@ -140,8 +140,8 @@
         "consecutive_days": 1,
         "label": "Clean",
         "isp": "Korea Telecom",
-        "status": "NEW",
-        "delay": 1504
+        "status": "KEPT",
+        "delay": 1868
       }
     ]
   }
