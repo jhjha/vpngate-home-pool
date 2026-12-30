@@ -33,6 +33,9 @@ API_URLS = [
 
 TEST_URL = "https://www.gstatic.com/generate_204"
 TEST_TIMEOUT_MS = 5000
+OLD_SLOT_EXTRA_RETRIES = 2
+OLD_SLOT_RETRY_TIMEOUT_MS = 8000
+OLD_SLOT_RETRY_WAIT_SEC = 2.0
 TARGET_PER_COUNTRY = 4
 CANDIDATE_LIMIT_PER_COUNTRY = 35
 STATE_FILE = "state.json"
@@ -353,6 +356,38 @@ def real_mihomo_test(mihomo_bin: str, test_items: list) -> dict:
                 d = fut.result()
                 if d is not None:
                     delays[c["temp_name"]] = d
+
+        # Strict-in, lenient-out: give timed-out OLD sticky slots extra retries to avoid false drops on brief jitter
+        failed_old = [
+            c for c in test_items
+            if str(c.get("temp_name", "")).startswith("OLD-") and c["temp_name"] not in delays
+        ]
+        for retry_idx in range(1, OLD_SLOT_EXTRA_RETRIES + 1):
+            if not failed_old:
+                break
+            total_attempts = 1 + OLD_SLOT_EXTRA_RETRIES
+            attempt_no = 1 + retry_idx
+            print(
+                f"  [Sticky Retry {retry_idx}/{OLD_SLOT_EXTRA_RETRIES}] "
+                f"Waiting {OLD_SLOT_RETRY_WAIT_SEC}s before re-testing {len(failed_old)} old slot(s) "
+                f"(timeout={OLD_SLOT_RETRY_TIMEOUT_MS}ms)..."
+            )
+            time.sleep(OLD_SLOT_RETRY_WAIT_SEC)
+            with ThreadPoolExecutor(max_workers=4) as ex:
+                fut_map = {
+                    ex.submit(test_delay_via_mihomo, api_base, c["temp_name"], OLD_SLOT_RETRY_TIMEOUT_MS): c
+                    for c in failed_old
+                }
+                for fut in as_completed(fut_map):
+                    c = fut_map[fut]
+                    d = fut.result()
+                    if d is not None:
+                        delays[c["temp_name"]] = d
+                        print(
+                            f"  [RETRY-RESCUED] {c['temp_name']} recovered on attempt "
+                            f"{attempt_no}/{total_attempts} (delay={d}ms)"
+                        )
+            failed_old = [c for c in failed_old if c["temp_name"] not in delays]
     finally:
         proc.terminate()
         try:
@@ -524,6 +559,11 @@ def update_country_slots(
             days = int(old.get("consecutive_days", 1))
             if old.get("last_checked") != today:
                 days += 1
+            kept_label = p["label"]
+            kept_isp = p["isp"]
+            if kept_label == "Unk" and old.get("label") in ("Clean", "Res"):
+                kept_label = old["label"]
+                kept_isp = old.get("isp") or kept_isp
             kept = {
                 "slot": slot_idx,
                 "country": country,
@@ -540,8 +580,8 @@ def update_country_slots(
                 "first_seen": old.get("first_seen", today),
                 "last_checked": today,
                 "consecutive_days": days,
-                "label": p["label"],
-                "isp": p["isp"],
+                "label": kept_label,
+                "isp": kept_isp,
                 "delay": d,
                 "status": "KEPT",
             }
