@@ -1,5 +1,5 @@
 # VPN Gate JP OpenVPN Pool (Top 4 Sticky & Clean)
-# Updated: 2026-12-31 14:51 CST | Sticky Verified Nodes: 4
+# Updated: 2026-12-31 17:57 CST | Sticky Verified Nodes: 4
 proxies:
   - name: "JP-01-Clean-vpn374031107-6470"
     dialer-proxy: 前置
