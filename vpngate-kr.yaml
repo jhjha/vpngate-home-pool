@@ -1,5 +1,5 @@
 # VPN Gate KR OpenVPN Pool (Top 4 Sticky & Clean)
-# Updated: 2026-12-31 19:36 CST | Sticky Verified Nodes: 4
+# Updated: 2027-01-01 00:05 CST | Sticky Verified Nodes: 4
 proxies:
   - name: "KR-01-Clean-vpn649304756-b562"
     dialer-proxy: 前置
