@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Fetch JP/KR OpenVPN TCP nodes from VPN Gate with Sticky Slot Retention:
 1. Load previous slots from state.json (or bootstrap from existing vpngate-*.yaml).
-2. Re-test existing slots + fresh VPN Gate candidates via headless Mihomo (real OpenVPN E2E).
-3. Check IP purity via ip-api.com batch + optional ipapi.is enrichment.
-4. Keep any existing slot node with its EXACT original name & slot if it is still working
-   and not datacenter/high-risk; only fill dead/dirty slots with the cleanest new nodes.
-5. Persist state.json and update README.md with a live consecutive-survival-days dashboard.
+2. Pre-filter candidates (skip SoftEther non-residential 219.100.37.* / AS36599).
+3. Re-test existing slots + fresh VPN Gate candidates via headless Mihomo (real OpenVPN E2E).
+4. Post-connect Geo Gate: probe real exit IP & real country THROUGH each working Mihomo tunnel,
+   rejecting country mismatches and non-residential SoftEther / datacenter exits.
+5. Check real exit IP purity via ip-api.com + optional ipapi.is enrichment.
+6. Keep any existing slot node with its EXACT original name & slot if it is still working
+   (<= 3500ms), passes geo gate, and stays Clean (Res upgradeable); only fill dead/dirty slots.
+7. Persist state.json, dashboard.json, and update README.md with a live dashboard.
 """
 
 import base64
@@ -34,6 +37,8 @@ API_URLS = [
 TEST_URL = "https://www.gstatic.com/generate_204"
 TEST_TIMEOUT_MS = 4500
 MAX_ACCEPTABLE_DELAY_MS = 3500
+EXIT_PROBE_TIMEOUT_SEC = 8.0
+EXIT_PROBE_BASE_PORT = 22000
 OLD_SLOT_EXTRA_RETRIES = 1
 OLD_SLOT_RETRY_TIMEOUT_MS = 4500
 OLD_SLOT_RETRY_WAIT_SEC = 2.0
@@ -41,6 +46,15 @@ MAX_CLEAN_ABUSER_SCORE = 0.05
 TARGET_PER_COUNTRY = 4
 CANDIDATE_LIMIT_PER_COUNTRY = 45
 STATE_FILE = "state.json"
+
+# SoftEther official VPN Gate operator space (AS36599) — NOT genuine consumer home broadband
+SOFTETHER_PREFIXES = ("219.100.37.",)
+SOFTETHER_ASNS = ("AS36599",)
+
+EXPECT_COUNTRY_CODES = {
+    "JP": {"JP"},
+    "KR": {"KR"},
+}
 
 DATACENTER_KEYWORDS = (
     "amazon", "aws", "google", "gcp", "digitalocean", "vultr", "linode",
@@ -203,9 +217,24 @@ def is_datacenter_hint(operator: str, hostname: str) -> bool:
     return any(k in s for k in DATACENTER_KEYWORDS)
 
 
+def is_softether_ip(ip: str) -> bool:
+    return bool(ip) and any(ip.startswith(prefix) for prefix in SOFTETHER_PREFIXES)
+
+
+def is_softether_entity(ip: str, asn_str: str = "", isp_str: str = "", org_str: str = "") -> bool:
+    if is_softether_ip(ip):
+        return True
+    asn_u = str(asn_str or "").upper()
+    if any(a in asn_u for a in SOFTETHER_ASNS):
+        return True
+    combined = f"{isp_str or ''} {org_str or ''}".lower()
+    return "softether" in combined
+
+
 def gather_candidates(rows: list, country: str, max_candidates: int, exclude_ips: set) -> list:
     candidates = []
     seen_ips = set(exclude_ips)
+    skipped_softether = 0
 
     for row in rows:
         if len(row) < 15:
@@ -215,9 +244,15 @@ def gather_candidates(rows: list, country: str, max_candidates: int, exclude_ips
         ip = row[1].strip()
         if not ip or ip in seen_ips:
             continue
+        if is_softether_ip(ip):
+            skipped_softether += 1
+            continue
 
         ovpn = parse_ovpn(row[14].strip())
         if not ovpn:
+            continue
+        if is_softether_ip(ovpn["server"]):
+            skipped_softether += 1
             continue
 
         seen_ips.add(ip)
@@ -251,7 +286,7 @@ def gather_candidates(rows: list, country: str, max_candidates: int, exclude_ips
                 tcp_alive.append(c)
 
     tcp_alive.sort(key=lambda x: (x["dc_hint"], -x["score"]))
-    print(f"[{country}] Fresh parsed={len(candidates)}, TCP-open={len(tcp_alive)}")
+    print(f"[{country}] Fresh parsed={len(candidates)}, skipped_softether={skipped_softether}, TCP-open={len(tcp_alive)}")
     return tcp_alive[:max_candidates]
 
 
@@ -415,6 +450,141 @@ def real_mihomo_test(mihomo_bin: str, test_items: list) -> dict:
     return delays
 
 
+def probe_single_exit(port: int, is_old: bool) -> dict | None:
+    proxy_url = f"http://127.0.0.1:{port}"
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url})
+    )
+    attempts = 2 if is_old else 1
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; VPNGateGeoGate/1.0)"}
+
+    for attempt in range(attempts):
+        # Primary: ip-api.com over HTTP via tunnel (returns real exit IP + country + ISP/ASN/hosting)
+        try:
+            req = urllib.request.Request(
+                "http://ip-api.com/json/?fields=status,query,countryCode,isp,org,as,hosting,proxy,mobile",
+                headers=headers,
+            )
+            with opener.open(req, timeout=EXIT_PROBE_TIMEOUT_SEC) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                if isinstance(data, dict) and data.get("status") == "success" and data.get("query"):
+                    cc = str(data.get("countryCode") or "").strip().upper()
+                    return {
+                        "exit_ip": str(data["query"]).strip(),
+                        "exit_cc": cc,
+                        "ip_api": data,
+                        "source": "ip-api",
+                    }
+        except Exception:
+            pass
+
+        # Fallback: ipinfo.io over HTTPS via tunnel (returns real exit IP + country)
+        try:
+            req = urllib.request.Request("https://ipinfo.io/json", headers=headers)
+            with opener.open(req, timeout=EXIT_PROBE_TIMEOUT_SEC) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                if isinstance(data, dict) and data.get("ip"):
+                    cc = str(data.get("country") or "").strip().upper()
+                    return {
+                        "exit_ip": str(data["ip"]).strip(),
+                        "exit_cc": cc,
+                        "ip_api": None,
+                        "source": "ipinfo",
+                    }
+        except Exception:
+            pass
+
+        if attempt + 1 < attempts:
+            time.sleep(1.5)
+
+    return None
+
+
+def probe_real_exits_via_mihomo(mihomo_bin: str, passed_items: list) -> dict:
+    """Post-connect Geo Gate: open one local HTTP listener per working proxy and probe real exit IP & country."""
+    if not passed_items:
+        return {}
+
+    tmpdir = tempfile.mkdtemp(prefix="mihomo_geogate_")
+    cfg_path = os.path.join(tmpdir, "config.yaml")
+    ctrl_port = 19091
+    api_base = f"http://127.0.0.1:{ctrl_port}"
+
+    cfg_lines = [
+        "allow-lan: false",
+        "mode: rule",
+        "log-level: error",
+        f"external-controller: 127.0.0.1:{ctrl_port}",
+        "listeners:",
+    ]
+    port_map = {}
+    for idx, c in enumerate(passed_items):
+        p = EXIT_PROBE_BASE_PORT + idx
+        port_map[c["temp_name"]] = p
+        cfg_lines.extend([
+            f'  - name: "probe-{idx}"',
+            "    type: http",
+            f"    port: {p}",
+            "    listen: 127.0.0.1",
+            f'    proxy: "{c["temp_name"]}"',
+        ])
+
+    cfg_lines.append("proxies:")
+    for c in passed_items:
+        cfg_lines.extend(format_proxy_yaml(c, c["temp_name"], include_dialer=False))
+    cfg_lines.append("rules:")
+    cfg_lines.append("  - MATCH,DIRECT")
+
+    with open(cfg_path, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(cfg_lines) + "\n")
+
+    proc = subprocess.Popen(
+        [mihomo_bin, "-d", tmpdir, "-f", cfg_path],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+
+    probes = {}
+    try:
+        ready = False
+        for _ in range(30):
+            try:
+                with urllib.request.urlopen(f"{api_base}/version", timeout=1.0) as r:
+                    if r.status == 200:
+                        ready = True
+                        break
+            except Exception:
+                time.sleep(0.3)
+
+        if not ready:
+            stderr_out = proc.stderr.read().decode("utf-8", errors="ignore") if proc.stderr else ""
+            raise RuntimeError(f"Mihomo geo-gate controller failed to start: {stderr_out[:500]}")
+
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            fut_map = {
+                ex.submit(
+                    probe_single_exit,
+                    port_map[c["temp_name"]],
+                    str(c.get("temp_name", "")).startswith("OLD-"),
+                ): c
+                for c in passed_items
+            }
+            for fut in as_completed(fut_map):
+                c = fut_map[fut]
+                res = fut.result()
+                if res:
+                    probes[c["temp_name"]] = res
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            proc.kill()
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+    return probes
+
+
 def parse_abuser_score(val) -> float | None:
     if not val:
         return None
@@ -426,7 +596,7 @@ def batch_check_ip_api(ips: list) -> dict:
     result = {}
     if not ips:
         return result
-    url = "http://ip-api.com/batch?fields=status,query,countryCode,isp,org,hosting,proxy,mobile"
+    url = "http://ip-api.com/batch?fields=status,query,countryCode,isp,org,as,hosting,proxy,mobile"
     for i in range(0, len(ips), 100):
         chunk = ips[i : i + 100]
         payload = json.dumps(chunk).encode("utf-8")
@@ -466,41 +636,80 @@ def check_ipapi_is(ip: str):
     return None
 
 
-def enrich_purity(passed_items: list, priority_ips: set | None = None, delays: dict | None = None) -> tuple[dict, bool]:
+def enrich_purity(
+    passed_items: list,
+    exit_probes: dict,
+    priority_ips: set | None = None,
+    delays: dict | None = None,
+) -> tuple[dict, bool]:
     purity_map = {}
-    priority_set = priority_ips or set()
+    priority_set = set(priority_ips or set())
     ip_best_delay = {}
-    for n in passed_items:
-        ip = n["server"]
-        d = (delays or {}).get(n.get("temp_name"))
-        if d is not None:
-            if ip not in ip_best_delay or d < ip_best_delay[ip]:
-                ip_best_delay[ip] = d
+    ipapi_data = {}
+    ips_needing_batch = set()
+    all_target_ips = set()
 
-    unique_ips = sorted({n["server"] for n in passed_items})
-    print(f"Checking IP purity via ip-api.com batch for {len(unique_ips)} working nodes...")
-    ipapi_batch = batch_check_ip_api(unique_ips)
-    purity_service_ok = len(ipapi_batch) > 0
-    print(f"  ip-api.com returned purity data for {len(ipapi_batch)}/{len(unique_ips)} IPs")
+    for n in passed_items:
+        tname = n.get("temp_name")
+        probe = exit_probes.get(tname)
+        target_ip = probe["exit_ip"] if probe and probe.get("exit_ip") else n["server"]
+        all_target_ips.add(target_ip)
+        if n["server"] in priority_set or str(tname or "").startswith("OLD-"):
+            priority_set.add(target_ip)
+        d = (delays or {}).get(tname)
+        if d is not None:
+            if target_ip not in ip_best_delay or d < ip_best_delay[target_ip]:
+                ip_best_delay[target_ip] = d
+        if probe and isinstance(probe.get("ip_api"), dict):
+            ipapi_data[target_ip] = probe["ip_api"]
+        else:
+            ips_needing_batch.add(target_ip)
+
+    unique_ips = sorted(all_target_ips)
+    missing_ips = sorted(ip for ip in ips_needing_batch if ip not in ipapi_data)
+    print(
+        f"Checking real exit IP purity for {len(unique_ips)} working nodes "
+        f"(direct via tunnel={len(ipapi_data)}, batch fallback={len(missing_ips)})..."
+    )
+    if missing_ips:
+        batch_res = batch_check_ip_api(missing_ips)
+        ipapi_data.update(batch_res)
+        print(f"  ip-api.com batch filled {len(batch_res)}/{len(missing_ips)} remaining IPs")
+    purity_service_ok = len(ipapi_data) > 0
 
     for ip in unique_ips:
-        info = ipapi_batch.get(ip)
+        info = ipapi_data.get(ip)
         if not info:
-            purity_map[ip] = {
-                "tier": 2,
-                "risk_score": 0.5,
-                "label": "Unk",
-                "isp": "Unknown",
-                "summary": "lookup-failed",
-            }
+            if is_softether_ip(ip):
+                purity_map[ip] = {
+                    "tier": 3,
+                    "risk_score": 0.85,
+                    "label": "SoftEther",
+                    "isp": "SoftEther (AS36599)",
+                    "summary": "tier=3 SoftEther (prefix)",
+                }
+            else:
+                purity_map[ip] = {
+                    "tier": 2,
+                    "risk_score": 0.5,
+                    "label": "Unk",
+                    "isp": "Unknown",
+                    "summary": "lookup-failed",
+                }
             continue
 
         is_hosting = bool(info.get("hosting", False))
         is_proxy = bool(info.get("proxy", False))
         is_mobile = bool(info.get("mobile", False))
         isp = str(info.get("isp") or info.get("org") or "Unknown")[:30]
+        org = str(info.get("org") or "")
+        as_str = str(info.get("as") or "")
 
-        if not is_hosting and not is_proxy:
+        if is_softether_entity(ip, as_str, isp, org):
+            tier = 3
+            label = "SoftEther"
+            risk_score = 0.85
+        elif not is_hosting and not is_proxy:
             tier = 0
             label = "Clean"
             risk_score = 0.001 if not is_mobile else 0.0005
@@ -518,10 +727,11 @@ def enrich_purity(passed_items: list, priority_ips: set | None = None, delays: d
             "risk_score": risk_score,
             "label": label,
             "isp": isp,
+            "asn": as_str,
             "summary": f"tier={tier} {label} isp='{isp}'",
         }
 
-    # Secondary enrichment via ipapi.is: ALWAYS cover all existing slot IPs first,
+    # Secondary enrichment via ipapi.is: ALWAYS cover all existing slot exit IPs first,
     # then top fastest fresh tier<=1 candidates (up to 14 fresh IPs).
     old_clean_ips = [ip for ip in unique_ips if ip in priority_set and purity_map[ip]["tier"] <= 1]
     fresh_clean_ips = sorted(
@@ -537,12 +747,19 @@ def enrich_purity(passed_items: list, priority_ips: set | None = None, delays: d
         enriched += 1
         asn_obj = d2.get("asn") if isinstance(d2.get("asn"), dict) else {}
         comp_obj = d2.get("company") if isinstance(d2.get("company"), dict) else {}
+        asn_num = f"AS{asn_obj.get('asn')}" if asn_obj.get("asn") else ""
+        asn_org = str(asn_obj.get("org") or "")
+        comp_name = str(comp_obj.get("name") or "")
         s1 = parse_abuser_score(comp_obj.get("abuser_score"))
         s2 = parse_abuser_score(asn_obj.get("abuser_score"))
         scores = [s for s in (s1, s2) if s is not None]
         if scores:
             purity_map[ip]["risk_score"] = max(scores)
-        if d2.get("is_datacenter"):
+        if is_softether_entity(ip, asn_num, asn_org, comp_name):
+            purity_map[ip]["tier"] = 3
+            purity_map[ip]["label"] = "SoftEther"
+            purity_map[ip]["risk_score"] = 0.85
+        elif d2.get("is_datacenter"):
             purity_map[ip]["tier"] = 3
             purity_map[ip]["label"] = "DC"
         elif d2.get("is_abuser") or d2.get("is_tor") or purity_map[ip]["risk_score"] >= MAX_CLEAN_ABUSER_SCORE:
@@ -561,25 +778,49 @@ def update_country_slots(
     prev_slots: list,
     fresh_candidates: list,
     delays: dict,
+    exit_probes: dict,
     purity_map: dict,
     limit: int,
     purity_service_ok: bool = True,
-) -> tuple[list, list]:
+) -> tuple[list, list, dict]:
     today = today_cst_str()
+    expected_ccs = EXPECT_COUNTRY_CODES.get(country, {country})
     prev_by_slot = {int(n.get("slot", i + 1)): n for i, n in enumerate(prev_slots[:limit])}
+    gate_stats = {"geo_rejected": 0, "softether_rejected": 0, "probe_failed": 0}
 
-    # Prepare ranked fresh qualified candidates (delay <= MAX_ACCEPTABLE_DELAY_MS).
-    # Split into Clean (tier 0) and Res fallback (tier 1); NEVER accept Unk/DC/Risk.
+    # Prepare ranked fresh qualified candidates (delay <= MAX_ACCEPTABLE_DELAY_MS + post-connect Geo Gate).
+    # Split into Clean (tier 0) and Res fallback (tier 1); NEVER accept Unk/DC/Risk/SoftEther or wrong country.
     fresh_clean = []
     fresh_res = []
     for c in fresh_candidates:
-        d = delays.get(c["temp_name"])
+        tname = c["temp_name"]
+        d = delays.get(tname)
         if d is None or d > MAX_ACCEPTABLE_DELAY_MS:
             continue
-        p = purity_map.get(c["server"])
+        probe = exit_probes.get(tname)
+        if not probe or not probe.get("exit_ip"):
+            gate_stats["probe_failed"] += 1
+            print(f"  [GEO-SKIP   {country}] {c['server']}:{c['port']} reason=exit_probe_failed")
+            continue
+        exit_ip = probe["exit_ip"]
+        exit_cc = probe.get("exit_cc", "")
+        if exit_cc not in expected_ccs:
+            gate_stats["geo_rejected"] += 1
+            print(
+                f"  [GEO-REJECT {country}] {c['server']}:{c['port']} -> exit={exit_ip} "
+                f"want={country} got={exit_cc or 'UNKNOWN'}"
+            )
+            continue
+        p = purity_map.get(exit_ip)
         if not p:
             continue
-        item = {**c, "delay": d, "purity": p}
+        if is_softether_ip(c["server"]) or is_softether_ip(exit_ip) or p["label"] == "SoftEther":
+            gate_stats["softether_rejected"] += 1
+            print(
+                f"  [SOFTETHER-REJECT {country}] {c['server']}:{c['port']} -> exit={exit_ip} ({p['isp']})"
+            )
+            continue
+        item = {**c, "delay": d, "exit_ip": exit_ip, "exit_cc": exit_cc, "purity": p}
         if p["tier"] == 0:
             fresh_clean.append(item)
         elif p["tier"] == 1:
@@ -587,14 +828,22 @@ def update_country_slots(
 
     fresh_clean.sort(key=lambda x: (round(x["purity"]["risk_score"], 4), x["delay"]))
     fresh_res.sort(key=lambda x: (round(x["purity"]["risk_score"], 4), x["delay"]))
+    if any(gate_stats.values()):
+        print(
+            f"  [{country}] Post-connect gate filtered fresh: "
+            f"geo_mismatch={gate_stats['geo_rejected']}, "
+            f"softether={gate_stats['softether_rejected']}, "
+            f"probe_failed={gate_stats['probe_failed']}"
+        )
 
     final_slots = [None] * limit
     used_ips = set()
-    old_res_slots = {}   # slot_idx -> (old, delay, purity)
+    used_exit_ips = set()
+    old_res_slots = {}   # slot_idx -> (old, delay, exit_ip, exit_cc, label, isp, summary)
     dropped_info = {}    # slot_idx -> {old_name, old_label, reason_code, reason}
     changes = []
 
-    def build_kept_slot(slot_idx: int, old: dict, d: int, label: str, isp: str) -> dict:
+    def build_kept_slot(slot_idx: int, old: dict, d: int, exit_ip: str, exit_cc: str, label: str, isp: str) -> dict:
         days = int(old.get("consecutive_days", 1))
         if old.get("last_checked") != today:
             days += 1
@@ -604,6 +853,9 @@ def update_country_slots(
             "name": old["name"],  # Exact original name preserved!
             "server": old["server"],
             "port": old["port"],
+            "exit_ip": exit_ip,
+            "exit_cc": exit_cc,
+            "geo_verified": True,
             "cipher": old["cipher"],
             "auth": old["auth"],
             "ca": old["ca"],
@@ -630,6 +882,9 @@ def update_country_slots(
             "name": name,
             "server": n["server"],
             "port": n["port"],
+            "exit_ip": n["exit_ip"],
+            "exit_cc": n["exit_cc"],
+            "geo_verified": True,
             "cipher": n["cipher"],
             "auth": n["auth"],
             "ca": n["ca"],
@@ -647,14 +902,13 @@ def update_country_slots(
             "replace_reason": replace_reason,
         }
 
-    # Pass 1: Evaluate existing slots against delay (<= 3500ms) and purity (Clean strict; Res upgradeable)
+    # Pass 1: Evaluate existing slots against delay (<= 3500ms), post-connect Geo Gate, SoftEther, and purity
     for slot_idx in range(1, limit + 1):
         old = prev_by_slot.get(slot_idx)
         if not old:
             continue
         tname = old["temp_name"]
         d = delays.get(tname)
-        p = purity_map.get(old["server"])
 
         if d is None:
             dropped_info[slot_idx] = {
@@ -676,6 +930,36 @@ def update_country_slots(
             print(f"  [DROP   #{slot_idx}] {old['name']} ({old['server']}:{old['port']}) reason=slow({d}ms)")
             continue
 
+        probe = exit_probes.get(tname)
+        if not probe or not probe.get("exit_ip"):
+            gate_stats["probe_failed"] += 1
+            dropped_info[slot_idx] = {
+                "old_name": old["name"],
+                "old_label": old.get("label"),
+                "reason_code": "geo_probe_failed",
+                "reason": "隧道出口探测失败",
+            }
+            print(f"  [DROP   #{slot_idx}] {old['name']} ({old['server']}:{old['port']}) reason=exit_probe_failed")
+            continue
+
+        exit_ip = probe["exit_ip"]
+        exit_cc = probe.get("exit_cc", "")
+        if exit_cc not in expected_ccs:
+            gate_stats["geo_rejected"] += 1
+            dropped_info[slot_idx] = {
+                "old_name": old["name"],
+                "old_label": old.get("label"),
+                "reason_code": "geo_mismatch",
+                "reason": f"实测出口国家不符 (期望 {country}，实测 {exit_cc or '未知'})",
+            }
+            print(
+                f"  [DROP   #{slot_idx}] {old['name']} ({old['server']}:{old['port']} -> exit={exit_ip}) "
+                f"reason=geo_mismatch(want={country},got={exit_cc or 'UNKNOWN'})"
+            )
+            continue
+
+        p = purity_map.get(exit_ip)
+
         # Handle total ip-api.com outage gracefully without wiping healthy known slots
         eff_tier = p["tier"] if p is not None else 2
         eff_label = p["label"] if p is not None else "Unk"
@@ -684,6 +968,20 @@ def update_country_slots(
             eff_label = old["label"]
             eff_tier = 0 if eff_label == "Clean" else 1
             eff_isp = old.get("isp") or eff_isp
+
+        if is_softether_ip(old["server"]) or is_softether_ip(exit_ip) or eff_label == "SoftEther":
+            gate_stats["softether_rejected"] += 1
+            dropped_info[slot_idx] = {
+                "old_name": old["name"],
+                "old_label": old.get("label"),
+                "reason_code": "softether",
+                "reason": "SoftEther 非家宽网段 (AS36599)",
+            }
+            print(
+                f"  [DROP   #{slot_idx}] {old['name']} ({old['server']}:{old['port']} -> exit={exit_ip}) "
+                f"reason=softether"
+            )
+            continue
 
         if eff_tier >= 2:
             dropped_info[slot_idx] = {
@@ -696,21 +994,23 @@ def update_country_slots(
             continue
 
         if eff_tier == 0:
-            kept = build_kept_slot(slot_idx, old, d, eff_label, eff_isp)
+            kept = build_kept_slot(slot_idx, old, d, exit_ip, exit_cc, eff_label, eff_isp)
             final_slots[slot_idx - 1] = kept
             used_ips.add(old["server"])
+            used_exit_ips.add(exit_ip)
+            exit_note = f" -> exit={exit_ip}({exit_cc})" if exit_ip != old["server"] else f" ({exit_cc} verified)"
             print(
-                f"  [KEPT   #{slot_idx}] {kept['name']} ({kept['server']}:{kept['port']}) "
+                f"  [KEPT   #{slot_idx}] {kept['name']} ({kept['server']}:{kept['port']}{exit_note}) "
                 f"day={kept['consecutive_days']} delay={d}ms | {p['summary'] if p else eff_label}"
             )
         else:
             # eff_tier == 1 (Res): upgrade to Clean if a fresh Clean is available; otherwise keep as fallback.
-            old_res_slots[slot_idx] = (old, d, eff_label, eff_isp, p["summary"] if p else eff_label)
+            old_res_slots[slot_idx] = (old, d, exit_ip, exit_cc, eff_label, eff_isp, p["summary"] if p else eff_label)
 
     def pop_candidate(pool: list):
         while pool:
             cand = pool.pop(0)
-            if cand["server"] not in used_ips:
+            if cand["server"] not in used_ips and cand["exit_ip"] not in used_exit_ips:
                 return cand
         return None
 
@@ -722,6 +1022,7 @@ def update_country_slots(
         if not n:
             continue
         used_ips.add(n["server"])
+        used_exit_ips.add(n["exit_ip"])
         drop = dropped_info.get(slot_idx)
         replace_reason = f"原槽位{drop['reason']}，已补新 Clean" if drop else "新补位 Clean"
         filled = build_new_slot(slot_idx, n, replace_reason)
@@ -738,17 +1039,19 @@ def update_country_slots(
             "new_label": filled["label"],
             "new_delay": filled["delay"],
         })
+        exit_note = f" -> exit={n['exit_ip']}({n['exit_cc']})" if n["exit_ip"] != n["server"] else f" ({n['exit_cc']} verified)"
         print(
-            f"  [FILLED #{slot_idx}] {filled['name']} ({filled['server']}:{filled['port']}) "
+            f"  [FILLED #{slot_idx}] {filled['name']} ({filled['server']}:{filled['port']}{exit_note}) "
             f"day=1 delay={filled['delay']}ms | {n['purity']['summary']}"
         )
 
     # Pass 3: Upgrade any existing Res slot to a remaining fresh Clean; otherwise keep the existing Res
     for slot_idx in sorted(old_res_slots.keys()):
-        old, d, eff_label, eff_isp, summary = old_res_slots[slot_idx]
+        old, d, exit_ip, exit_cc, eff_label, eff_isp, summary = old_res_slots[slot_idx]
         n = pop_candidate(fresh_clean)
         if n:
             used_ips.add(n["server"])
+            used_exit_ips.add(n["exit_ip"])
             replace_reason = "原槽位为 Res，已升级为 Clean"
             upgraded = build_new_slot(slot_idx, n, replace_reason)
             final_slots[slot_idx - 1] = upgraded
@@ -769,15 +1072,16 @@ def update_country_slots(
                 f"delay={upgraded['delay']}ms | {n['purity']['summary']}"
             )
         else:
-            kept = build_kept_slot(slot_idx, old, d, eff_label, eff_isp)
+            kept = build_kept_slot(slot_idx, old, d, exit_ip, exit_cc, eff_label, eff_isp)
             final_slots[slot_idx - 1] = kept
             used_ips.add(old["server"])
+            used_exit_ips.add(exit_ip)
             print(
                 f"  [KEPT-RES #{slot_idx}] {kept['name']} ({kept['server']}:{kept['port']}) "
                 f"day={kept['consecutive_days']} delay={d}ms (no fresh Clean left) | {summary}"
             )
 
-    # Pass 4: Fill any remaining empty slots with Res fallback (NEVER DC/Risk/Unk)
+    # Pass 4: Fill any remaining empty slots with Res fallback (NEVER DC/Risk/Unk/SoftEther)
     for slot_idx in range(1, limit + 1):
         if final_slots[slot_idx - 1] is not None:
             continue
@@ -785,6 +1089,7 @@ def update_country_slots(
         n = pop_candidate(fresh_res)
         if n:
             used_ips.add(n["server"])
+            used_exit_ips.add(n["exit_ip"])
             replace_reason = (
                 f"原槽位{drop['reason']}，暂无更多 Clean 已用 Res 垫底"
                 if drop
@@ -823,7 +1128,7 @@ def update_country_slots(
             })
             print(f"  [EMPTY  #{slot_idx}] No qualified Clean/Res candidate available to replace {drop['old_name']}")
 
-    return [s for s in final_slots if s is not None], changes
+    return [s for s in final_slots if s is not None], changes, gate_stats
 
 
 def dump_provider_yaml(nodes: list, title: str) -> str:
@@ -840,14 +1145,16 @@ def dump_provider_yaml(nodes: list, title: str) -> str:
 def render_readme(jp_slots: list, kr_slots: list) -> str:
     def make_table(slots: list) -> str:
         rows = [
-            "| 槽位 | 节点名 | IP:端口 | 宽带运营商 | 纯净度 | 连续存活 | 入选日期 | 本次动作 |",
-            "| :---: | :--- | :--- | :--- | :---: | :---: | :---: | :---: |",
+            "| 槽位 | 节点名 | 入口 IP:端口 | 实测出口 IP（国家） | 宽带运营商 | 纯净度 | 连续存活 | 入选日期 | 本次动作 |",
+            "| :---: | :--- | :--- | :--- | :--- | :---: | :---: | :---: | :---: |",
         ]
         for s in slots:
             action = "保活留用" if s.get("status") == "KEPT" else "新补位"
+            exit_ip = s.get("exit_ip") or s["server"]
+            exit_cc = s.get("exit_cc") or s["country"]
             rows.append(
                 f"| #{s['slot']} | `{s['name']}` | `{s['server']}:{s['port']}` "
-                f"| {s.get('isp', '-')} | **{s.get('label', '-')}** "
+                f"| `{exit_ip}` ({exit_cc}) | {s.get('isp', '-')} | **{s.get('label', '-')}** "
                 f"| **{s.get('consecutive_days', 1)} 天** | {s.get('first_seen', '-')} | {action} |"
             )
         return "\n".join(rows)
@@ -855,9 +1162,10 @@ def render_readme(jp_slots: list, kr_slots: list) -> str:
     return f"""# vpngate-home-pool
 
 每天北京时间 **06:00** 自动巡检，同时支持随时通过 Space 按钮或 GitHub Actions 手动触发：
-1. **严格纯净保活**：优先复测旧槽位，通过 Mihomo 实测（云端延迟 `<= 3500 ms`，超标给 1 次重试防抖）且仍为 `Clean` 时**原槽位、原名字不变**；
-2. **自动淘汰与补新**：超时、延迟 `> 3500 ms` 或判定为 `DC / Risk / Unk` 的旧槽位立刻淘汰；`Res` 槽位只要测到新的 `Clean` 节点立即升级替换；若本轮合格 `Clean` 不够 4 个，仅允许用 `Res` 垫底，绝不塞入 `DC / Risk / Unk`。
-3. **隐私隔离**：仓库仅含公开 VPN Gate 免费节点，绝不含任何个人机场信息。
+1. **严格纯净保活**：优先复测旧槽位，通过 Mihomo 实测（云端延迟 `<= 3500 ms`，超标给 1 次重试防抖）、**经隧道实测真实出口国家一致**、且仍为 `Clean` 时**原槽位、原名字不变**；
+2. **真出口验明正身 + 防假家宽**：连上隧道后实测真实出口 IP 与国家（Post-connect Geo Gate），自动剔除国家不符节点及日本 SoftEther 非家宽网段（`219.100.37.*` / `AS36599`）；
+3. **自动淘汰与补新**：超时、延迟 `> 3500 ms`、国家不符或判定为 `DC / Risk / Unk / SoftEther` 的旧槽位立刻淘汰；`Res` 槽位只要测到新的 `Clean` 节点立即升级替换；若本轮合格 `Clean` 不够 4 个，仅允许用 `Res` 垫底，绝不塞入机房或假家宽。
+4. **隐私隔离**：仓库仅含公开 VPN Gate 免费节点，绝不含任何个人机场信息。
 
 > 最近巡检时间：**{now_cst_str()}**
 
@@ -917,17 +1225,26 @@ def main():
         print("Error: 0 nodes passed real E2E test; keeping previous YAML files.", file=sys.stderr)
         sys.exit(1)
 
+    passed_fast = [c for c in passed_all if delays[c["temp_name"]] <= MAX_ACCEPTABLE_DELAY_MS]
+    print(
+        f"Running post-connect Geo Gate via Mihomo listeners for "
+        f"{len(passed_fast)} fast nodes (<= {MAX_ACCEPTABLE_DELAY_MS}ms)..."
+    )
+    exit_probes = probe_real_exits_via_mihomo(mihomo_bin, passed_fast)
+    print(f"Exit IP probed successfully: {len(exit_probes)}/{len(passed_fast)}")
+
     purity_map, purity_service_ok = enrich_purity(
-        passed_all,
+        passed_fast,
+        exit_probes,
         priority_ips=exclude_jp | exclude_kr,
         delays=delays,
     )
 
-    jp_slots, jp_changes = update_country_slots(
-        "JP", prev_jp, fresh_jp, delays, purity_map, TARGET_PER_COUNTRY, purity_service_ok
+    jp_slots, jp_changes, jp_gate = update_country_slots(
+        "JP", prev_jp, fresh_jp, delays, exit_probes, purity_map, TARGET_PER_COUNTRY, purity_service_ok
     )
-    kr_slots, kr_changes = update_country_slots(
-        "KR", prev_kr, fresh_kr, delays, purity_map, TARGET_PER_COUNTRY, purity_service_ok
+    kr_slots, kr_changes, kr_gate = update_country_slots(
+        "KR", prev_kr, fresh_kr, delays, exit_probes, purity_map, TARGET_PER_COUNTRY, purity_service_ok
     )
 
     print(f"Final sticky slots: JP={len(jp_slots)}/{TARGET_PER_COUNTRY}, KR={len(kr_slots)}/{TARGET_PER_COUNTRY}")
@@ -1007,15 +1324,15 @@ def main():
     # Strip temporary fields before writing state.json
     def clean_state_list(slots: list) -> list:
         keep_keys = (
-            "slot", "country", "name", "server", "port", "cipher", "auth",
-            "ca", "cert", "key", "hostname", "short_hash", "first_seen",
+            "slot", "country", "name", "server", "port", "exit_ip", "exit_cc", "geo_verified",
+            "cipher", "auth", "ca", "cert", "key", "hostname", "short_hash", "first_seen",
             "last_checked", "consecutive_days", "label", "isp", "status", "delay",
         )
         return [{k: s.get(k) for k in keep_keys} for s in slots]
 
     def clean_dashboard_list(slots: list) -> list:
         keep_keys = (
-            "slot", "country", "name", "server", "port",
+            "slot", "country", "name", "server", "port", "exit_ip", "exit_cc", "geo_verified",
             "first_seen", "last_checked", "consecutive_days",
             "label", "isp", "status", "delay", "replace_reason",
         )
@@ -1030,7 +1347,7 @@ def main():
         "schedule_cst": "每日 06:00 CST",
         "manual_enabled": True,
         "max_delay_ms": MAX_ACCEPTABLE_DELAY_MS,
-        "purity_mode": "Clean 优先 · Res 垫底 · 禁 DC/Risk/Unk",
+        "purity_mode": "Clean 优先 · Res 垫底 · 禁 DC/Risk/Unk/SoftEther · 真出口验国",
     }
     last_run = {
         "trigger": trigger_event,
@@ -1039,6 +1356,8 @@ def main():
         "replaced_total": jp_rep + kr_rep,
         "clean_total": clean_total,
         "res_total": res_total,
+        "geo_rejected_total": jp_gate["geo_rejected"] + kr_gate["geo_rejected"],
+        "softether_rejected_total": jp_gate["softether_rejected"] + kr_gate["softether_rejected"],
         "changes": all_changes,
     }
 
