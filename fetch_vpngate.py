@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Fetch JP/KR OpenVPN TCP nodes from VPN Gate with Sticky Slot Retention:
-1. Load previous slots from state.json (or bootstrap from existing vpngate-*.yaml).
-2. Pre-filter candidates (skip SoftEther non-residential 219.100.37.* / AS36599).
-3. Re-test existing slots + fresh VPN Gate candidates via headless Mihomo (real OpenVPN E2E).
-4. Post-connect Geo Gate: probe real exit IP & real country THROUGH each working Mihomo tunnel,
-   rejecting country mismatches and non-residential SoftEther / datacenter exits.
-5. Check real exit IP purity via ip-api.com + optional ipapi.is enrichment.
-6. Keep any existing slot node with its EXACT original name & slot if it is still working
-   (<= 3500ms), passes geo gate, and stays Clean (Res upgradeable); only fill dead/dirty slots.
-7. Persist state.json, dashboard.json, and update README.md with a live dashboard.
+1. Load previous slots & 24h dirty-node blacklist from state.json.
+2. Fetch CSV over HTTPS-only endpoints with truncation/integrity validation.
+3. Pre-filter candidates (skip SoftEther AS36599 & active blacklist; demote public-vpn relays).
+4. Re-test existing slots + fresh candidates via headless Mihomo (real OpenVPN E2E, <= 3500ms).
+5. Post-connect Geo Gate: probe real exit IP, real country, and optional IPPure score THROUGH
+   each working Mihomo tunnel, rejecting country mismatches & non-residential exits.
+6. Multi-source purity check on real exit IP (ip-api.com + IPPure + ipapi.is + ip2location.io).
+7. Keep healthy verified Clean slots in exact slot/name; fill dead/dirty slots with cleanest
+   personal residential nodes first; persist atomically to state.json, dashboard.json, YAML & README.
 """
 
 import base64
@@ -29,20 +29,25 @@ import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
+# HTTPS-only endpoints (no plaintext HTTP fallback to prevent MITM poisoning of OpenVPN configs)
 API_URLS = [
     "https://www.vpngate.net/api/iphone/",
-    "http://www.vpngate.net/api/iphone/",
+    "https://www.vpngate.jp/api/iphone/",
+    "https://cdn.jsdelivr.net/gh/GeorgeXie2333/vpngate-list-mirror@latest/data/vpngate.csv",
 ]
 
 TEST_URL = "https://www.gstatic.com/generate_204"
 TEST_TIMEOUT_MS = 4500
 MAX_ACCEPTABLE_DELAY_MS = 3500
 EXIT_PROBE_TIMEOUT_SEC = 8.0
+IPPURE_PROBE_TIMEOUT_SEC = 5.0
 EXIT_PROBE_BASE_PORT = 22000
 OLD_SLOT_EXTRA_RETRIES = 1
 OLD_SLOT_RETRY_TIMEOUT_MS = 4500
 OLD_SLOT_RETRY_WAIT_SEC = 2.0
 MAX_CLEAN_ABUSER_SCORE = 0.05
+MAX_IPPURE_FRAUD_SCORE = 35
+BLACKLIST_TTL_SEC = 24 * 3600
 TARGET_PER_COUNTRY = 4
 CANDIDATE_LIMIT_PER_COUNTRY = 45
 STATE_FILE = "state.json"
@@ -74,17 +79,58 @@ def now_cst_str() -> str:
     return datetime.datetime.now(CST).strftime("%Y-%m-%d %H:%M CST")
 
 
-def fetch_csv_text() -> str:
-    headers = {"User-Agent": "Mozilla/5.0 (compatible; VPNGateFetcher/4.0)"}
+def sanitize_text(val: str, max_len: int = 36) -> str:
+    """Strip control chars, line breaks, and YAML/Markdown-breaking chars from untrusted text."""
+    s = re.sub(r"[\x00-\x1f\x7f\r\n\t]+", " ", str(val or ""))
+    s = re.sub(r'["\'`\\|]', "", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s[:max_len]
+
+
+def atomic_write_text(path: str, content: str) -> None:
+    tmp_path = f"{path}.tmp"
+    with open(tmp_path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(content)
+    os.replace(tmp_path, path)
+
+
+def validate_csv_text(raw: str) -> list:
+    """Validate VPN Gate CSV completeness to reject truncated downloads before touching live slots."""
+    lines = [ln.strip() for ln in str(raw or "").splitlines() if ln.strip()]
+    if not lines:
+        raise ValueError("empty CSV response")
+    if lines[0] == "*vpn_servers" and lines[-1] != "*":
+        raise ValueError("truncated CSV (missing closing '*' marker)")
+    body = [ln for ln in lines if not ln.startswith("*")]
+    if not body:
+        raise ValueError("CSV contains no header/data rows")
+    header_line = body[0].lstrip("#")
+    header_cols = next(csv.reader([header_line]), [])
+    required = {"HostName", "IP", "CountryShort", "OpenVPN_ConfigData_Base64"}
+    if not required.issubset(set(header_cols)):
+        raise ValueError(f"missing required CSV columns: {required - set(header_cols)}")
+    data_lines = [ln for ln in body[1:] if not ln.startswith("#")]
+    rows = [r for r in csv.reader(io.StringIO("\n".join(data_lines))) if len(r) >= 15]
+    if len(rows) < 10:
+        raise ValueError(f"too few valid CSV rows ({len(rows)})")
+    return rows
+
+
+def fetch_csv_rows() -> list:
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; VPNGateFetcher/5.0)"}
     last_err = None
     for url in API_URLS:
         try:
             req = urllib.request.Request(url, headers=headers)
             with urllib.request.urlopen(req, timeout=30) as resp:
-                return resp.read().decode("utf-8", errors="ignore")
+                raw = resp.read().decode("utf-8", errors="ignore")
+            rows = validate_csv_text(raw)
+            print(f"[CSV] Loaded {len(rows)} validated rows from {url}")
+            return rows
         except Exception as e:
+            print(f"  [WARN] CSV source failed ({url}): {e}")
             last_err = e
-    raise RuntimeError(f"Failed to fetch VPN Gate CSV: {last_err}")
+    raise RuntimeError(f"Failed to fetch valid VPN Gate CSV from all HTTPS sources: {last_err}")
 
 
 def extract_block(text: str, tag: str) -> str:
@@ -217,6 +263,23 @@ def is_datacenter_hint(operator: str, hostname: str) -> bool:
     return any(k in s for k in DATACENTER_KEYWORDS)
 
 
+def is_public_relay_hint(hostname: str) -> bool:
+    return str(hostname or "").lower().startswith("public-vpn")
+
+
+def prune_blacklist(raw_bl, now_ts: int) -> dict:
+    if not isinstance(raw_bl, dict):
+        return {}
+    active = {}
+    for ep, meta in raw_bl.items():
+        if isinstance(meta, dict) and isinstance(meta.get("until"), (int, float)) and meta["until"] > now_ts:
+            active[str(ep)] = {
+                "until": int(meta["until"]),
+                "reason": sanitize_text(meta.get("reason", ""), 48),
+            }
+    return active
+
+
 def is_softether_ip(ip: str) -> bool:
     return bool(ip) and any(ip.startswith(prefix) for prefix in SOFTETHER_PREFIXES)
 
@@ -231,10 +294,18 @@ def is_softether_entity(ip: str, asn_str: str = "", isp_str: str = "", org_str: 
     return "softether" in combined
 
 
-def gather_candidates(rows: list, country: str, max_candidates: int, exclude_ips: set) -> list:
+def gather_candidates(
+    rows: list,
+    country: str,
+    max_candidates: int,
+    exclude_ips: set,
+    blacklist: dict | None = None,
+) -> list:
     candidates = []
     seen_ips = set(exclude_ips)
+    bl = blacklist or {}
     skipped_softether = 0
+    skipped_blacklist = 0
 
     for row in rows:
         if len(row) < 15:
@@ -254,6 +325,10 @@ def gather_candidates(rows: list, country: str, max_candidates: int, exclude_ips
         if is_softether_ip(ovpn["server"]):
             skipped_softether += 1
             continue
+        ep_key = f"{ovpn['server']}:{ovpn['port']}"
+        if ep_key in bl:
+            skipped_blacklist += 1
+            continue
 
         seen_ips.add(ip)
         try:
@@ -261,9 +336,10 @@ def gather_candidates(rows: list, country: str, max_candidates: int, exclude_ips
         except ValueError:
             score = 0
         hostname = re.sub(r"[^a-zA-Z0-9_-]", "", row[0].strip())[:18] or "node"
-        operator = row[12].strip()
+        operator = sanitize_text(row[12].strip(), 60)
         dc_hint = is_datacenter_hint(operator, hostname)
-        short_hash = hashlib.md5(f"{ovpn['server']}:{ovpn['port']}".encode()).hexdigest()[:4]
+        public_hint = is_public_relay_hint(hostname)
+        short_hash = hashlib.md5(ep_key.encode()).hexdigest()[:4]
         candidates.append({
             "country": country,
             "hostname": hostname,
@@ -271,10 +347,12 @@ def gather_candidates(rows: list, country: str, max_candidates: int, exclude_ips
             "temp_name": f"NEW-{country}-{hostname}-{short_hash}",
             "score": score,
             "dc_hint": dc_hint,
+            "public_hint": public_hint,
             **ovpn,
         })
 
-    candidates.sort(key=lambda x: (x["dc_hint"], -x["score"]))
+    # Genuine personal residential hosts first; demote public-vpn shared relays & datacenter hints
+    candidates.sort(key=lambda x: (x["dc_hint"], x["public_hint"], -x["score"]))
 
     pool = candidates[: max_candidates * 2]
     tcp_alive = []
@@ -285,8 +363,11 @@ def gather_candidates(rows: list, country: str, max_candidates: int, exclude_ips
             if fut.result():
                 tcp_alive.append(c)
 
-    tcp_alive.sort(key=lambda x: (x["dc_hint"], -x["score"]))
-    print(f"[{country}] Fresh parsed={len(candidates)}, skipped_softether={skipped_softether}, TCP-open={len(tcp_alive)}")
+    tcp_alive.sort(key=lambda x: (x["dc_hint"], x["public_hint"], -x["score"]))
+    print(
+        f"[{country}] Fresh parsed={len(candidates)}, skipped_softether={skipped_softether}, "
+        f"skipped_blacklist={skipped_blacklist}, TCP-open={len(tcp_alive)}"
+    )
     return tcp_alive[:max_candidates]
 
 
@@ -296,7 +377,8 @@ def indent_block(text: str, spaces: int = 6) -> str:
 
 
 def format_proxy_yaml(n: dict, name: str, include_dialer: bool) -> list:
-    lines = [f'  - name: "{name}"']
+    safe_name = sanitize_text(name, 64) or "vpngate-node"
+    lines = [f'  - name: "{safe_name}"']
     if include_dialer:
         lines.append("    dialer-proxy: 前置")
     lines.extend([
@@ -450,6 +532,33 @@ def real_mihomo_test(mihomo_bin: str, test_items: list) -> dict:
     return delays
 
 
+def probe_ippure_via_opener(opener) -> tuple[bool | None, int | None]:
+    """Best-effort clean JSON check via tunnel to my.ippure.com/v1/info; degrades gracefully on 403/timeout."""
+    try:
+        req = urllib.request.Request(
+            "https://my.ippure.com/v1/info",
+            headers={
+                "User-Agent": "Mozilla/5.0 (compatible; VPNGateGeoGate/1.0)",
+                "Accept": "application/json",
+            },
+        )
+        with opener.open(req, timeout=IPPURE_PROBE_TIMEOUT_SEC) as resp:
+            if resp.status != 200:
+                return None, None
+            raw = resp.read().decode("utf-8", errors="ignore").strip()
+            if not raw.startswith("{"):
+                return None, None
+            data = json.loads(raw)
+            if not isinstance(data, dict):
+                return None, None
+            is_res = data.get("isResidential") if isinstance(data.get("isResidential"), bool) else None
+            fraud_raw = data.get("fraudScore")
+            fraud_score = int(round(float(fraud_raw))) if isinstance(fraud_raw, (int, float)) else None
+            return is_res, fraud_score
+    except Exception:
+        return None, None
+
+
 def probe_single_exit(port: int, is_old: bool) -> dict | None:
     proxy_url = f"http://127.0.0.1:{port}"
     opener = urllib.request.build_opener(
@@ -459,6 +568,7 @@ def probe_single_exit(port: int, is_old: bool) -> dict | None:
     headers = {"User-Agent": "Mozilla/5.0 (compatible; VPNGateGeoGate/1.0)"}
 
     for attempt in range(attempts):
+        base_res = None
         # Primary: ip-api.com over HTTP via tunnel (returns real exit IP + country + ISP/ASN/hosting)
         try:
             req = urllib.request.Request(
@@ -469,7 +579,7 @@ def probe_single_exit(port: int, is_old: bool) -> dict | None:
                 data = json.loads(resp.read().decode("utf-8", errors="ignore"))
                 if isinstance(data, dict) and data.get("status") == "success" and data.get("query"):
                     cc = str(data.get("countryCode") or "").strip().upper()
-                    return {
+                    base_res = {
                         "exit_ip": str(data["query"]).strip(),
                         "exit_cc": cc,
                         "ip_api": data,
@@ -479,20 +589,27 @@ def probe_single_exit(port: int, is_old: bool) -> dict | None:
             pass
 
         # Fallback: ipinfo.io over HTTPS via tunnel (returns real exit IP + country)
-        try:
-            req = urllib.request.Request("https://ipinfo.io/json", headers=headers)
-            with opener.open(req, timeout=EXIT_PROBE_TIMEOUT_SEC) as resp:
-                data = json.loads(resp.read().decode("utf-8", errors="ignore"))
-                if isinstance(data, dict) and data.get("ip"):
-                    cc = str(data.get("country") or "").strip().upper()
-                    return {
-                        "exit_ip": str(data["ip"]).strip(),
-                        "exit_cc": cc,
-                        "ip_api": None,
-                        "source": "ipinfo",
-                    }
-        except Exception:
-            pass
+        if base_res is None:
+            try:
+                req = urllib.request.Request("https://ipinfo.io/json", headers=headers)
+                with opener.open(req, timeout=EXIT_PROBE_TIMEOUT_SEC) as resp:
+                    data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                    if isinstance(data, dict) and data.get("ip"):
+                        cc = str(data.get("country") or "").strip().upper()
+                        base_res = {
+                            "exit_ip": str(data["ip"]).strip(),
+                            "exit_cc": cc,
+                            "ip_api": None,
+                            "source": "ipinfo",
+                        }
+            except Exception:
+                pass
+
+        if base_res is not None:
+            is_res, fraud_score = probe_ippure_via_opener(opener)
+            base_res["ippure_res"] = is_res
+            base_res["ippure_score"] = fraud_score
+            return base_res
 
         if attempt + 1 < attempts:
             time.sleep(1.5)
@@ -636,6 +753,22 @@ def check_ipapi_is(ip: str):
     return None
 
 
+def check_ip2location_io(ip: str):
+    """Official free JSON lookup (1,000 req/day) to cross-check is_proxy & ASN."""
+    url = f"https://api.ip2location.io/?ip={urllib.parse.quote(ip)}"
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible; VPNGatePurity/5.0)"})
+    try:
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            if resp.status != 200:
+                return None
+            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            if isinstance(data, dict) and "error" not in data and data.get("ip"):
+                return data
+    except Exception:
+        return None
+    return None
+
+
 def enrich_purity(
     passed_items: list,
     exit_probes: dict,
@@ -646,6 +779,7 @@ def enrich_purity(
     priority_set = set(priority_ips or set())
     ip_best_delay = {}
     ipapi_data = {}
+    ippure_by_ip = {}
     ips_needing_batch = set()
     all_target_ips = set()
 
@@ -660,8 +794,13 @@ def enrich_purity(
         if d is not None:
             if target_ip not in ip_best_delay or d < ip_best_delay[target_ip]:
                 ip_best_delay[target_ip] = d
-        if probe and isinstance(probe.get("ip_api"), dict):
-            ipapi_data[target_ip] = probe["ip_api"]
+        if probe:
+            if isinstance(probe.get("ip_api"), dict):
+                ipapi_data[target_ip] = probe["ip_api"]
+            else:
+                ips_needing_batch.add(target_ip)
+            if probe.get("ippure_score") is not None or probe.get("ippure_res") is not None:
+                ippure_by_ip[target_ip] = (probe.get("ippure_res"), probe.get("ippure_score"))
         else:
             ips_needing_batch.add(target_ip)
 
@@ -669,7 +808,8 @@ def enrich_purity(
     missing_ips = sorted(ip for ip in ips_needing_batch if ip not in ipapi_data)
     print(
         f"Checking real exit IP purity for {len(unique_ips)} working nodes "
-        f"(direct via tunnel={len(ipapi_data)}, batch fallback={len(missing_ips)})..."
+        f"(direct via tunnel={len(ipapi_data)}, batch fallback={len(missing_ips)}, "
+        f"IPPure responded={len(ippure_by_ip)})..."
     )
     if missing_ips:
         batch_res = batch_check_ip_api(missing_ips)
@@ -679,6 +819,7 @@ def enrich_purity(
 
     for ip in unique_ips:
         info = ipapi_data.get(ip)
+        ippure_res, ippure_score = ippure_by_ip.get(ip, (None, None))
         if not info:
             if is_softether_ip(ip):
                 purity_map[ip] = {
@@ -686,6 +827,8 @@ def enrich_purity(
                     "risk_score": 0.85,
                     "label": "SoftEther",
                     "isp": "SoftEther (AS36599)",
+                    "ippure_res": ippure_res,
+                    "ippure_score": ippure_score,
                     "summary": "tier=3 SoftEther (prefix)",
                 }
             else:
@@ -694,6 +837,8 @@ def enrich_purity(
                     "risk_score": 0.5,
                     "label": "Unk",
                     "isp": "Unknown",
+                    "ippure_res": ippure_res,
+                    "ippure_score": ippure_score,
                     "summary": "lookup-failed",
                 }
             continue
@@ -701,9 +846,9 @@ def enrich_purity(
         is_hosting = bool(info.get("hosting", False))
         is_proxy = bool(info.get("proxy", False))
         is_mobile = bool(info.get("mobile", False))
-        isp = str(info.get("isp") or info.get("org") or "Unknown")[:30]
-        org = str(info.get("org") or "")
-        as_str = str(info.get("as") or "")
+        isp = sanitize_text(info.get("isp") or info.get("org") or "Unknown", 32) or "Unknown"
+        org = sanitize_text(info.get("org") or "", 48)
+        as_str = sanitize_text(info.get("as") or "", 48)
 
         if is_softether_entity(ip, as_str, isp, org):
             tier = 3
@@ -722,16 +867,34 @@ def enrich_purity(
             label = "DC"
             risk_score = 0.8
 
+        # Apply IPPure residential & fraudScore gate when IPPure returned data
+        if tier < 3:
+            if ippure_res is False:
+                tier = 3
+                label = "Risk"
+                risk_score = max(risk_score, 0.75)
+            elif ippure_score is not None and ippure_score > MAX_IPPURE_FRAUD_SCORE:
+                tier = 3
+                label = "Risk"
+                risk_score = max(risk_score, round(ippure_score / 100.0, 4))
+
+        ippure_note = (
+            f" ippure={ippure_score}%({'Res' if ippure_res else 'NonRes' if ippure_res is False else '?'})"
+            if ippure_score is not None or ippure_res is not None
+            else ""
+        )
         purity_map[ip] = {
             "tier": tier,
             "risk_score": risk_score,
             "label": label,
             "isp": isp,
             "asn": as_str,
-            "summary": f"tier={tier} {label} isp='{isp}'",
+            "ippure_res": ippure_res,
+            "ippure_score": ippure_score,
+            "summary": f"tier={tier} {label} isp='{isp}'{ippure_note}",
         }
 
-    # Secondary enrichment via ipapi.is: ALWAYS cover all existing slot exit IPs first,
+    # Secondary enrichment via ipapi.is + ip2location.io: ALWAYS cover all existing slot exit IPs first,
     # then top fastest fresh tier<=1 candidates (up to 14 fresh IPs).
     old_clean_ips = [ip for ip in unique_ips if ip in priority_set and purity_map[ip]["tier"] <= 1]
     fresh_clean_ips = sorted(
@@ -739,6 +902,7 @@ def enrich_purity(
         key=lambda ip: (purity_map[ip]["tier"], ip_best_delay.get(ip, 99999)),
     )[:14]
     clean_ips = old_clean_ips + fresh_clean_ips
+
     enriched = 0
     for ip in clean_ips:
         d2 = check_ipapi_is(ip)
@@ -770,7 +934,48 @@ def enrich_purity(
 
     if enriched:
         print(f"  ipapi.is secondary check enriched {enriched} IPs ({len(old_clean_ips)} existing + up to {len(fresh_clean_ips)} fresh)")
+
+    # Tertiary cross-check via api.ip2location.io (is_proxy + ASN)
+    ip2loc_checked = 0
+    ip2loc_demoted = 0
+    for ip in clean_ips:
+        if purity_map[ip]["tier"] >= 2:
+            continue
+        d3 = check_ip2location_io(ip)
+        if not d3:
+            break
+        ip2loc_checked += 1
+        asn_s = f"AS{d3.get('asn')}" if d3.get("asn") else ""
+        as_org = str(d3.get("as") or "")
+        if is_softether_entity(ip, asn_s, as_org):
+            purity_map[ip]["tier"] = 3
+            purity_map[ip]["label"] = "SoftEther"
+            purity_map[ip]["risk_score"] = 0.85
+            purity_map[ip]["summary"] += " ip2loc=SoftEther"
+        elif d3.get("is_proxy") is True and purity_map[ip]["tier"] == 0:
+            purity_map[ip]["tier"] = 1
+            purity_map[ip]["label"] = "Res"
+            purity_map[ip]["risk_score"] = max(purity_map[ip]["risk_score"], 0.02)
+            purity_map[ip]["summary"] += " ip2loc=proxy"
+            ip2loc_demoted += 1
+        time.sleep(0.15)
+
+    if ip2loc_checked:
+        print(f"  ip2location.io cross-checked {ip2loc_checked} IPs (demoted_to_Res={ip2loc_demoted})")
+
     return purity_map, purity_service_ok
+
+
+def ippure_rank_key(p: dict) -> tuple[int, int]:
+    """Bucket 0: <=10% (gem), Bucket 1: <=20% (good), Bucket 2: <=35% or unverified."""
+    sc = p.get("ippure_score")
+    if sc is None:
+        return (2, 50)
+    if sc <= 10:
+        return (0, sc)
+    if sc <= 20:
+        return (1, sc)
+    return (2, sc)
 
 
 def update_country_slots(
@@ -782,11 +987,21 @@ def update_country_slots(
     purity_map: dict,
     limit: int,
     purity_service_ok: bool = True,
+    blacklist: dict | None = None,
+    now_ts: int | None = None,
 ) -> tuple[list, list, dict]:
     today = today_cst_str()
+    ts_now = now_ts if now_ts is not None else int(time.time())
+    bl = blacklist if blacklist is not None else {}
     expected_ccs = EXPECT_COUNTRY_CODES.get(country, {country})
     prev_by_slot = {int(n.get("slot", i + 1)): n for i, n in enumerate(prev_slots[:limit])}
-    gate_stats = {"geo_rejected": 0, "softether_rejected": 0, "probe_failed": 0}
+    gate_stats = {"geo_rejected": 0, "softether_rejected": 0, "probe_failed": 0, "blacklisted_added": 0}
+
+    def mark_blacklist(server: str, port: int, reason: str) -> None:
+        ep = f"{server}:{port}"
+        if ep not in bl:
+            gate_stats["blacklisted_added"] += 1
+        bl[ep] = {"until": ts_now + BLACKLIST_TTL_SEC, "reason": sanitize_text(reason, 48)}
 
     # Prepare ranked fresh qualified candidates (delay <= MAX_ACCEPTABLE_DELAY_MS + post-connect Geo Gate).
     # Split into Clean (tier 0) and Res fallback (tier 1); NEVER accept Unk/DC/Risk/SoftEther or wrong country.
@@ -806,6 +1021,7 @@ def update_country_slots(
         exit_cc = probe.get("exit_cc", "")
         if exit_cc not in expected_ccs:
             gate_stats["geo_rejected"] += 1
+            mark_blacklist(c["server"], c["port"], f"geo_mismatch:{country}->{exit_cc or 'UNK'}")
             print(
                 f"  [GEO-REJECT {country}] {c['server']}:{c['port']} -> exit={exit_ip} "
                 f"want={country} got={exit_cc or 'UNKNOWN'}"
@@ -816,9 +1032,13 @@ def update_country_slots(
             continue
         if is_softether_ip(c["server"]) or is_softether_ip(exit_ip) or p["label"] == "SoftEther":
             gate_stats["softether_rejected"] += 1
+            mark_blacklist(c["server"], c["port"], "softether_as36599")
             print(
                 f"  [SOFTETHER-REJECT {country}] {c['server']}:{c['port']} -> exit={exit_ip} ({p['isp']})"
             )
+            continue
+        if p["tier"] >= 3:
+            mark_blacklist(c["server"], c["port"], f"impure:{p['label']}")
             continue
         item = {**c, "delay": d, "exit_ip": exit_ip, "exit_cc": exit_cc, "purity": p}
         if p["tier"] == 0:
@@ -826,24 +1046,45 @@ def update_country_slots(
         elif p["tier"] == 1:
             fresh_res.append(item)
 
-    fresh_clean.sort(key=lambda x: (round(x["purity"]["risk_score"], 4), x["delay"]))
-    fresh_res.sort(key=lambda x: (round(x["purity"]["risk_score"], 4), x["delay"]))
+    def candidate_sort_key(x: dict):
+        ip_bucket, ip_sc = ippure_rank_key(x["purity"])
+        return (
+            ip_bucket,
+            ip_sc,
+            round(x["purity"]["risk_score"], 4),
+            bool(x.get("public_hint") or is_public_relay_hint(x.get("hostname", ""))),
+            x["delay"],
+        )
+
+    fresh_clean.sort(key=candidate_sort_key)
+    fresh_res.sort(key=candidate_sort_key)
     if any(gate_stats.values()):
         print(
             f"  [{country}] Post-connect gate filtered fresh: "
             f"geo_mismatch={gate_stats['geo_rejected']}, "
             f"softether={gate_stats['softether_rejected']}, "
-            f"probe_failed={gate_stats['probe_failed']}"
+            f"probe_failed={gate_stats['probe_failed']}, "
+            f"blacklisted_24h={gate_stats['blacklisted_added']}"
         )
 
     final_slots = [None] * limit
     used_ips = set()
     used_exit_ips = set()
-    old_res_slots = {}   # slot_idx -> (old, delay, exit_ip, exit_cc, label, isp, summary)
+    old_res_slots = {}   # slot_idx -> (old, delay, exit_ip, exit_cc, label, isp, ippure_score, ippure_res, summary)
     dropped_info = {}    # slot_idx -> {old_name, old_label, reason_code, reason}
     changes = []
 
-    def build_kept_slot(slot_idx: int, old: dict, d: int, exit_ip: str, exit_cc: str, label: str, isp: str) -> dict:
+    def build_kept_slot(
+        slot_idx: int,
+        old: dict,
+        d: int,
+        exit_ip: str,
+        exit_cc: str,
+        label: str,
+        isp: str,
+        ippure_score: int | None,
+        ippure_res: bool | None,
+    ) -> dict:
         days = int(old.get("consecutive_days", 1))
         if old.get("last_checked") != today:
             days += 1
@@ -856,6 +1097,8 @@ def update_country_slots(
             "exit_ip": exit_ip,
             "exit_cc": exit_cc,
             "geo_verified": True,
+            "ippure_score": ippure_score,
+            "ippure_res": ippure_res,
             "cipher": old["cipher"],
             "auth": old["auth"],
             "ca": old["ca"],
@@ -867,7 +1110,7 @@ def update_country_slots(
             "last_checked": today,
             "consecutive_days": days,
             "label": label,
-            "isp": isp,
+            "isp": sanitize_text(isp, 32) or "Unknown",
             "delay": d,
             "status": "KEPT",
             "replace_reason": None,
@@ -885,6 +1128,8 @@ def update_country_slots(
             "exit_ip": n["exit_ip"],
             "exit_cc": n["exit_cc"],
             "geo_verified": True,
+            "ippure_score": p.get("ippure_score"),
+            "ippure_res": p.get("ippure_res"),
             "cipher": n["cipher"],
             "auth": n["auth"],
             "ca": n["ca"],
@@ -896,7 +1141,7 @@ def update_country_slots(
             "last_checked": today,
             "consecutive_days": 1,
             "label": p["label"],
-            "isp": p["isp"],
+            "isp": sanitize_text(p["isp"], 32) or "Unknown",
             "delay": n["delay"],
             "status": "NEW",
             "replace_reason": replace_reason,
@@ -946,6 +1191,7 @@ def update_country_slots(
         exit_cc = probe.get("exit_cc", "")
         if exit_cc not in expected_ccs:
             gate_stats["geo_rejected"] += 1
+            mark_blacklist(old["server"], old["port"], f"geo_mismatch:{country}->{exit_cc or 'UNK'}")
             dropped_info[slot_idx] = {
                 "old_name": old["name"],
                 "old_label": old.get("label"),
@@ -964,6 +1210,8 @@ def update_country_slots(
         eff_tier = p["tier"] if p is not None else 2
         eff_label = p["label"] if p is not None else "Unk"
         eff_isp = p["isp"] if p is not None else (old.get("isp") or "Unknown")
+        eff_ippure_score = p.get("ippure_score") if p is not None else None
+        eff_ippure_res = p.get("ippure_res") if p is not None else None
         if not purity_service_ok and eff_label == "Unk" and old.get("label") in ("Clean", "Res"):
             eff_label = old["label"]
             eff_tier = 0 if eff_label == "Clean" else 1
@@ -971,6 +1219,7 @@ def update_country_slots(
 
         if is_softether_ip(old["server"]) or is_softether_ip(exit_ip) or eff_label == "SoftEther":
             gate_stats["softether_rejected"] += 1
+            mark_blacklist(old["server"], old["port"], "softether_as36599")
             dropped_info[slot_idx] = {
                 "old_name": old["name"],
                 "old_label": old.get("label"),
@@ -984,6 +1233,8 @@ def update_country_slots(
             continue
 
         if eff_tier >= 2:
+            if eff_tier >= 3:
+                mark_blacklist(old["server"], old["port"], f"impure:{eff_label}")
             dropped_info[slot_idx] = {
                 "old_name": old["name"],
                 "old_label": old.get("label"),
@@ -994,7 +1245,9 @@ def update_country_slots(
             continue
 
         if eff_tier == 0:
-            kept = build_kept_slot(slot_idx, old, d, exit_ip, exit_cc, eff_label, eff_isp)
+            kept = build_kept_slot(
+                slot_idx, old, d, exit_ip, exit_cc, eff_label, eff_isp, eff_ippure_score, eff_ippure_res
+            )
             final_slots[slot_idx - 1] = kept
             used_ips.add(old["server"])
             used_exit_ips.add(exit_ip)
@@ -1005,7 +1258,10 @@ def update_country_slots(
             )
         else:
             # eff_tier == 1 (Res): upgrade to Clean if a fresh Clean is available; otherwise keep as fallback.
-            old_res_slots[slot_idx] = (old, d, exit_ip, exit_cc, eff_label, eff_isp, p["summary"] if p else eff_label)
+            old_res_slots[slot_idx] = (
+                old, d, exit_ip, exit_cc, eff_label, eff_isp,
+                eff_ippure_score, eff_ippure_res, p["summary"] if p else eff_label,
+            )
 
     def pop_candidate(pool: list):
         while pool:
@@ -1047,7 +1303,7 @@ def update_country_slots(
 
     # Pass 3: Upgrade any existing Res slot to a remaining fresh Clean; otherwise keep the existing Res
     for slot_idx in sorted(old_res_slots.keys()):
-        old, d, exit_ip, exit_cc, eff_label, eff_isp, summary = old_res_slots[slot_idx]
+        old, d, exit_ip, exit_cc, eff_label, eff_isp, eff_ippure_score, eff_ippure_res, summary = old_res_slots[slot_idx]
         n = pop_candidate(fresh_clean)
         if n:
             used_ips.add(n["server"])
@@ -1072,7 +1328,9 @@ def update_country_slots(
                 f"delay={upgraded['delay']}ms | {n['purity']['summary']}"
             )
         else:
-            kept = build_kept_slot(slot_idx, old, d, exit_ip, exit_cc, eff_label, eff_isp)
+            kept = build_kept_slot(
+                slot_idx, old, d, exit_ip, exit_cc, eff_label, eff_isp, eff_ippure_score, eff_ippure_res
+            )
             final_slots[slot_idx - 1] = kept
             used_ips.add(old["server"])
             used_exit_ips.add(exit_ip)
@@ -1145,16 +1403,18 @@ def dump_provider_yaml(nodes: list, title: str) -> str:
 def render_readme(jp_slots: list, kr_slots: list) -> str:
     def make_table(slots: list) -> str:
         rows = [
-            "| 槽位 | 节点名 | 入口 IP:端口 | 实测出口 IP（国家） | 宽带运营商 | 纯净度 | 连续存活 | 入选日期 | 本次动作 |",
+            "| 槽位 | 节点名 | 入口 IP:端口 | 实测出口 IP（国家） | 宽带运营商 | 纯净度 / IPPure | 连续存活 | 入选日期 | 本次动作 |",
             "| :---: | :--- | :--- | :--- | :--- | :---: | :---: | :---: | :---: |",
         ]
         for s in slots:
             action = "保活留用" if s.get("status") == "KEPT" else "新补位"
             exit_ip = s.get("exit_ip") or s["server"]
             exit_cc = s.get("exit_cc") or s["country"]
+            ip_sc = s.get("ippure_score")
+            purity_cell = f"**{s.get('label', '-')}** ({ip_sc}%)" if ip_sc is not None else f"**{s.get('label', '-')}**"
             rows.append(
                 f"| #{s['slot']} | `{s['name']}` | `{s['server']}:{s['port']}` "
-                f"| `{exit_ip}` ({exit_cc}) | {s.get('isp', '-')} | **{s.get('label', '-')}** "
+                f"| `{exit_ip}` ({exit_cc}) | {s.get('isp', '-')} | {purity_cell} "
                 f"| **{s.get('consecutive_days', 1)} 天** | {s.get('first_seen', '-')} | {action} |"
             )
         return "\n".join(rows)
@@ -1162,9 +1422,9 @@ def render_readme(jp_slots: list, kr_slots: list) -> str:
     return f"""# vpngate-home-pool
 
 每天北京时间 **06:00** 自动巡检，同时支持随时通过 Space 按钮或 GitHub Actions 手动触发：
-1. **严格纯净保活**：优先复测旧槽位，通过 Mihomo 实测（云端延迟 `<= 3500 ms`，超标给 1 次重试防抖）、**经隧道实测真实出口国家一致**、且仍为 `Clean` 时**原槽位、原名字不变**；
-2. **真出口验明正身 + 防假家宽**：连上隧道后实测真实出口 IP 与国家（Post-connect Geo Gate），自动剔除国家不符节点及日本 SoftEther 非家宽网段（`219.100.37.*` / `AS36599`）；
-3. **自动淘汰与补新**：超时、延迟 `> 3500 ms`、国家不符或判定为 `DC / Risk / Unk / SoftEther` 的旧槽位立刻淘汰；`Res` 槽位只要测到新的 `Clean` 节点立即升级替换；若本轮合格 `Clean` 不够 4 个，仅允许用 `Res` 垫底，绝不塞入机房或假家宽。
+1. **严格纯净保活**：优先复测旧槽位，通过 Mihomo 实测（云端延迟 `<= 3500 ms`，超标给 1 次重试防抖）、**经隧道实测真实出口国家一致**、且通过多重信誉校验（`ip-api` + `IPPure` + `ipapi.is` + `ip2location.io`）仍为 `Clean` 时**原槽位、原名字不变**；
+2. **真出口验明正身 + 防假家宽**：连上隧道后实测真实出口 IP 与国家（Post-connect Geo Gate），自动剔除国家不符节点、日本 SoftEther 非家宽网段（`219.100.37.*` / `AS36599`）并降权 `public-vpn-*` 公共中继，脏节点写入 24 小时冷却黑名单；
+3. **纯 HTTPS 拉源 + 防截断**：仅通过 HTTPS 拉取并校验 CSV 完整性，所有输出文件原子写入，清洗第三方特殊字符防 YAML 注入；
 4. **隐私隔离**：仓库仅含公开 VPN Gate 免费节点，绝不含任何个人机场信息。
 
 > 最近巡检时间：**{now_cst_str()}**
@@ -1186,6 +1446,11 @@ def main():
         sys.exit(1)
 
     state = load_state()
+    now_ts = int(time.time())
+    blacklist = prune_blacklist(state.get("blacklist"), now_ts)
+    if blacklist:
+        print(f"[Blacklist] Active 24h entries loaded: {len(blacklist)}")
+
     prev_jp = state.get("slots", {}).get("JP", [])
     prev_kr = state.get("slots", {}).get("KR", [])
 
@@ -1201,15 +1466,10 @@ def main():
     exclude_jp = {n["server"] for n in prev_jp}
     exclude_kr = {n["server"] for n in prev_kr}
 
-    csv_text = fetch_csv_text()
-    clean_lines = [
-        line for line in csv_text.splitlines()
-        if line and not line.startswith("*") and not line.startswith("#")
-    ]
-    rows = list(csv.reader(io.StringIO("\n".join(clean_lines))))
+    rows = fetch_csv_rows()
 
-    fresh_jp = gather_candidates(rows, "JP", CANDIDATE_LIMIT_PER_COUNTRY, exclude_jp)
-    fresh_kr = gather_candidates(rows, "KR", CANDIDATE_LIMIT_PER_COUNTRY, exclude_kr)
+    fresh_jp = gather_candidates(rows, "JP", CANDIDATE_LIMIT_PER_COUNTRY, exclude_jp, blacklist)
+    fresh_kr = gather_candidates(rows, "KR", CANDIDATE_LIMIT_PER_COUNTRY, exclude_kr, blacklist)
 
     all_test_items = prev_items + fresh_jp + fresh_kr
     if not all_test_items:
@@ -1241,26 +1501,29 @@ def main():
     )
 
     jp_slots, jp_changes, jp_gate = update_country_slots(
-        "JP", prev_jp, fresh_jp, delays, exit_probes, purity_map, TARGET_PER_COUNTRY, purity_service_ok
+        "JP", prev_jp, fresh_jp, delays, exit_probes, purity_map, TARGET_PER_COUNTRY, purity_service_ok,
+        blacklist=blacklist, now_ts=now_ts,
     )
     kr_slots, kr_changes, kr_gate = update_country_slots(
-        "KR", prev_kr, fresh_kr, delays, exit_probes, purity_map, TARGET_PER_COUNTRY, purity_service_ok
+        "KR", prev_kr, fresh_kr, delays, exit_probes, purity_map, TARGET_PER_COUNTRY, purity_service_ok,
+        blacklist=blacklist, now_ts=now_ts,
     )
 
-    print(f"Final sticky slots: JP={len(jp_slots)}/{TARGET_PER_COUNTRY}, KR={len(kr_slots)}/{TARGET_PER_COUNTRY}")
+    print(
+        f"Final sticky slots: JP={len(jp_slots)}/{TARGET_PER_COUNTRY}, "
+        f"KR={len(kr_slots)}/{TARGET_PER_COUNTRY} | active_blacklist={len(blacklist)}"
+    )
 
-    # Persist YAML pools (standard & lite unified to top 4 sticky slots)
+    # Persist YAML pools atomically (standard & lite unified to top 4 sticky slots)
     if jp_slots:
         jp_yaml = dump_provider_yaml(jp_slots, "VPN Gate JP OpenVPN Pool (Top 4 Sticky & Clean)")
         for fn in ("vpngate-jp.yaml", "vpngate-jp-lite.yaml"):
-            with open(fn, "w", encoding="utf-8", newline="\n") as f:
-                f.write(jp_yaml)
+            atomic_write_text(fn, jp_yaml)
             print(f"Wrote {fn}")
     if kr_slots:
         kr_yaml = dump_provider_yaml(kr_slots, "VPN Gate KR OpenVPN Pool (Top 4 Sticky & Clean)")
         for fn in ("vpngate-kr.yaml", "vpngate-kr-lite.yaml"):
-            with open(fn, "w", encoding="utf-8", newline="\n") as f:
-                f.write(kr_yaml)
+            atomic_write_text(fn, kr_yaml)
             print(f"Wrote {fn}")
 
     # Compute stability summary & update 14-day history
@@ -1325,6 +1588,7 @@ def main():
     def clean_state_list(slots: list) -> list:
         keep_keys = (
             "slot", "country", "name", "server", "port", "exit_ip", "exit_cc", "geo_verified",
+            "ippure_score", "ippure_res",
             "cipher", "auth", "ca", "cert", "key", "hostname", "short_hash", "first_seen",
             "last_checked", "consecutive_days", "label", "isp", "status", "delay",
         )
@@ -1333,6 +1597,7 @@ def main():
     def clean_dashboard_list(slots: list) -> list:
         keep_keys = (
             "slot", "country", "name", "server", "port", "exit_ip", "exit_cc", "geo_verified",
+            "ippure_score", "ippure_res",
             "first_seen", "last_checked", "consecutive_days",
             "label", "isp", "status", "delay", "replace_reason",
         )
@@ -1342,12 +1607,13 @@ def main():
     all_changes = jp_changes + kr_changes
     clean_total = sum(1 for s in all_slots if s.get("label") == "Clean")
     res_total = sum(1 for s in all_slots if s.get("label") == "Res")
+    ippure_verified_total = sum(1 for s in all_slots if s.get("ippure_score") is not None)
     trigger_event = os.environ.get("GITHUB_EVENT_NAME") or "manual"
     policy = {
         "schedule_cst": "每日 06:00 CST",
         "manual_enabled": True,
         "max_delay_ms": MAX_ACCEPTABLE_DELAY_MS,
-        "purity_mode": "Clean 优先 · Res 垫底 · 禁 DC/Risk/Unk/SoftEther · 真出口验国",
+        "purity_mode": "Clean 优先 · 多源信誉(ip-api/IPPure/ipapi.is/ip2loc) · 禁 SoftEther/机房 · 真出口验国",
     }
     last_run = {
         "trigger": trigger_event,
@@ -1356,8 +1622,10 @@ def main():
         "replaced_total": jp_rep + kr_rep,
         "clean_total": clean_total,
         "res_total": res_total,
+        "ippure_verified_total": ippure_verified_total,
         "geo_rejected_total": jp_gate["geo_rejected"] + kr_gate["geo_rejected"],
         "softether_rejected_total": jp_gate["softether_rejected"] + kr_gate["softether_rejected"],
+        "blacklist_active": len(blacklist),
         "changes": all_changes,
     }
 
@@ -1367,13 +1635,13 @@ def main():
         "policy": policy,
         "last_run": last_run,
         "history": history,
+        "blacklist": blacklist,
         "slots": {
             "JP": clean_state_list(jp_slots),
             "KR": clean_state_list(kr_slots),
         },
     }
-    with open(STATE_FILE, "w", encoding="utf-8", newline="\n") as f:
-        json.dump(new_state, f, ensure_ascii=False, indent=2)
+    atomic_write_text(STATE_FILE, json.dumps(new_state, ensure_ascii=False, indent=2) + "\n")
     print(f"Wrote {STATE_FILE}")
 
     dashboard_data = {
@@ -1389,12 +1657,10 @@ def main():
             "KR": clean_dashboard_list(kr_slots),
         },
     }
-    with open("dashboard.json", "w", encoding="utf-8", newline="\n") as f:
-        json.dump(dashboard_data, f, ensure_ascii=False, indent=2)
+    atomic_write_text("dashboard.json", json.dumps(dashboard_data, ensure_ascii=False, indent=2) + "\n")
     print("Wrote dashboard.json")
 
-    with open("README.md", "w", encoding="utf-8", newline="\n") as f:
-        f.write(render_readme(jp_slots, kr_slots))
+    atomic_write_text("README.md", render_readme(jp_slots, kr_slots))
     print("Wrote README.md")
 
 
