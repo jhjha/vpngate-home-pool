@@ -1,5 +1,5 @@
 # VPN Gate KR OpenVPN Pool (Top 4 Sticky & Clean)
-# Updated: 2027-01-01 10:28 CST | Sticky Verified Nodes: 4
+# Updated: 2027-01-02 00:33 CST | Sticky Verified Nodes: 4
 proxies:
   - name: "KR-01-Clean-vpn983328577-ee2e"
     dialer-proxy: 前置
@@ -277,10 +277,10 @@ proxies:
       wmE9Mmlbq1emDeROivjCfoGhR3kZXW1pTKlLh6ZMUQUOpptdXva8XxfoqQwa3enA
       M7muBbF0XN7VO80iJPv+PmIZdEIAkpwKfi201YB+BafCIuGxIF50Vg==
       -----END RSA PRIVATE KEY-----
-  - name: "KR-04-Clean-vpn531651322-a0a8"
+  - name: "KR-04-Clean-vpn454550137-031a"
     dialer-proxy: 前置
     type: openvpn
-    server: 210.99.247.91
+    server: 113.192.102.144
     port: 995
     proto: tcp
     udp: false
