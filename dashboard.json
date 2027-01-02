@@ -1,16 +1,16 @@
 {
   "repo": "jhjha/vpngate-home-pool",
   "workflow": "update.yml",
-  "updated_at": "2027-01-02 10:27 CST",
+  "updated_at": "2027-01-02 15:53 CST",
   "stability": {
-    "level": "red",
-    "title": "波动偏高",
-    "message": "今日日本槽位更换了 2 个（平均存活 1.2 天），建议小号专道先切「前置」观察。",
+    "level": "yellow",
+    "title": "观察期 / 轻微波动",
+    "message": "日本槽位今日保活 3 / 换 1（平均存活 1.2 天），固定用保活槽位更稳。",
     "jp_avg_days": 1.2,
     "jp_max_days": 2,
-    "jp_kept": 2,
-    "jp_replaced": 2,
-    "kr_avg_days": 1.8,
+    "jp_kept": 3,
+    "jp_replaced": 1,
+    "kr_avg_days": 1.5,
     "kr_max_days": 2,
     "kr_kept": 3,
     "kr_replaced": 1
@@ -22,65 +22,53 @@
     "purity_mode": "Clean 优先 · 多源信誉(ip-api/IPPure/ipapi.is/ip2loc) · 禁 SoftEther/机房 · 真出口验国"
   },
   "last_run": {
-    "trigger": "schedule",
-    "updated_at": "2027-01-02 10:27 CST",
-    "kept_total": 5,
-    "replaced_total": 3,
+    "trigger": "workflow_dispatch",
+    "updated_at": "2027-01-02 15:53 CST",
+    "kept_total": 6,
+    "replaced_total": 2,
     "clean_total": 8,
     "res_total": 0,
     "ippure_verified_total": 8,
     "geo_rejected_total": 0,
     "softether_rejected_total": 0,
-    "blacklist_active": 11,
+    "blacklist_active": 9,
     "changes": [
-      {
-        "country": "JP",
-        "slot": 1,
-        "action": "replaced",
-        "reason_code": "timeout",
-        "reason": "连接超时",
-        "old_name": "JP-01-Clean-vpn340335758-a522",
-        "old_label": "Clean",
-        "new_name": "JP-01-Clean-vpn622567967-a48a",
-        "new_label": "Clean",
-        "new_delay": 1273
-      },
       {
         "country": "JP",
         "slot": 3,
         "action": "replaced",
         "reason_code": "timeout",
         "reason": "连接超时",
-        "old_name": "JP-03-Clean-vpn839240895-f1aa",
+        "old_name": "JP-03-Clean-vpn245471364-6ce2",
         "old_label": "Clean",
-        "new_name": "JP-03-Clean-vpn245471364-6ce2",
+        "new_name": "JP-03-Clean-vpn303552833-152c",
         "new_label": "Clean",
-        "new_delay": 1258
+        "new_delay": 1538
       },
       {
         "country": "KR",
-        "slot": 4,
+        "slot": 1,
         "action": "replaced",
         "reason_code": "timeout",
         "reason": "连接超时",
-        "old_name": "KR-04-Clean-vpn454550137-031a",
+        "old_name": "KR-01-Clean-vpn983328577-ee2e",
         "old_label": "Clean",
-        "new_name": "KR-04-Clean-vpn244971828-40e0",
+        "new_name": "KR-01-Clean-vpn732323694-7716",
         "new_label": "Clean",
-        "new_delay": 1199
+        "new_delay": 1879
       }
     ]
   },
   "history": [
     {
       "date": "2027-01-02",
-      "updated_at": "2027-01-02 10:27 CST",
-      "jp_kept": 2,
-      "jp_replaced": 2,
+      "updated_at": "2027-01-02 15:53 CST",
+      "jp_kept": 3,
+      "jp_replaced": 1,
       "kr_kept": 3,
       "kr_replaced": 1,
       "jp_avg_days": 1.2,
-      "kr_avg_days": 1.8
+      "kr_avg_days": 1.5
     },
     {
       "date": "2027-01-01",
@@ -131,9 +119,9 @@
         "consecutive_days": 1,
         "label": "Clean",
         "isp": "ASAHI Net, Inc.",
-        "status": "NEW",
-        "delay": 1273,
-        "replace_reason": "原槽位连接超时，已补新 Clean"
+        "status": "KEPT",
+        "delay": 1651,
+        "replace_reason": null
       },
       {
         "slot": 2,
@@ -152,27 +140,27 @@
         "label": "Clean",
         "isp": "TOKAI Communications Corporation",
         "status": "KEPT",
-        "delay": 1138,
+        "delay": 1545,
         "replace_reason": null
       },
       {
         "slot": 3,
         "country": "JP",
-        "name": "JP-03-Clean-vpn245471364-6ce2",
-        "server": "14.132.183.118",
-        "port": 1567,
-        "exit_ip": "14.132.183.118",
+        "name": "JP-03-Clean-vpn303552833-152c",
+        "server": "113.158.224.228",
+        "port": 1791,
+        "exit_ip": "113.158.224.228",
         "exit_cc": "JP",
         "geo_verified": true,
-        "ippure_score": 1,
+        "ippure_score": 2,
         "ippure_res": true,
         "first_seen": "2027-01-02",
         "last_checked": "2027-01-02",
         "consecutive_days": 1,
         "label": "Clean",
-        "isp": "Chubu Telecommunications Company",
+        "isp": "DION (KDDI CORPORATION)",
         "status": "NEW",
-        "delay": 1258,
+        "delay": 1538,
         "replace_reason": "原槽位连接超时，已补新 Clean"
       },
       {
@@ -192,7 +180,7 @@
         "label": "Clean",
         "isp": "SoftBank Corp.",
         "status": "KEPT",
-        "delay": 1183,
+        "delay": 1711,
         "replace_reason": null
       }
     ],
@@ -200,22 +188,22 @@
       {
         "slot": 1,
         "country": "KR",
-        "name": "KR-01-Clean-vpn983328577-ee2e",
-        "server": "211.230.60.16",
-        "port": 1499,
-        "exit_ip": "211.230.60.16",
+        "name": "KR-01-Clean-vpn732323694-7716",
+        "server": "125.180.174.68",
+        "port": 1813,
+        "exit_ip": "125.180.174.68",
         "exit_cc": "KR",
         "geo_verified": true,
         "ippure_score": 1,
         "ippure_res": true,
-        "first_seen": "2027-01-01",
+        "first_seen": "2027-01-02",
         "last_checked": "2027-01-02",
-        "consecutive_days": 2,
+        "consecutive_days": 1,
         "label": "Clean",
-        "isp": "Korea Telecom",
-        "status": "KEPT",
-        "delay": 1405,
-        "replace_reason": null
+        "isp": "LG POWERCOMM",
+        "status": "NEW",
+        "delay": 1879,
+        "replace_reason": "原槽位连接超时，已补新 Clean"
       },
       {
         "slot": 2,
@@ -234,7 +222,7 @@
         "label": "Clean",
         "isp": "Korea Telecom",
         "status": "KEPT",
-        "delay": 1384,
+        "delay": 1631,
         "replace_reason": null
       },
       {
@@ -254,7 +242,7 @@
         "label": "Clean",
         "isp": "Korea Telecom",
         "status": "KEPT",
-        "delay": 1316,
+        "delay": 1717,
         "replace_reason": null
       },
       {
@@ -273,9 +261,9 @@
         "consecutive_days": 1,
         "label": "Clean",
         "isp": "Korea Telecom",
-        "status": "NEW",
-        "delay": 1199,
-        "replace_reason": "原槽位连接超时，已补新 Clean"
+        "status": "KEPT",
+        "delay": 1826,
+        "replace_reason": null
       }
     ]
   }
